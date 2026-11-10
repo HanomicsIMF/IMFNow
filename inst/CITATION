@@ -1,0 +1,10 @@
+bibentry(
+  bibtype  = "Manual",
+  title    = "IMFNow: Generate predictions of economic variables using several
+statistical and Machine Learning models.",
+  author   = "Hany Abdel-Latif and Samuele Centorrino and Max Sebastian Dovi",
+  journal  = "",
+  year     = "2026",
+  note     = paste("R package version", meta$Version),
+  url      = "https://github.com/HanomicsIMF/IMFNow"
+)

@@ -1,0 +1,53 @@
+Package: IMFNow
+Title: Generate Predictions of Economic Variables Using Statistical and
+        Machine Learning Models
+Version: 0.0.7.1
+Authors@R: c(
+    person(given = "Hany",
+           family = "Abdel-Latif",
+           role = c("aut", "cre"),
+           email = "habdel-latif@imf.org"),
+    person(given = "Samuele",
+           family = "Centorrino",
+           role = "aut",
+           email = "scentorrino@proton.me"),
+    person(given = "Max Sebastian",
+           family = "Dovi",
+           role = "aut",
+           email = "mdovi@imf.org"),
+    person(given = "Michele",
+           family = "Fornino",
+           role = "ctb",
+           comment = "shared early code"),
+    person(given = "Andrew",
+           family = "Tiffin",
+           role = "ctb",
+           comment = "shared early code")
+  )
+Description: This package provides a collection of classic and machine learning models (both regularization and ensemble methods) to predict GDP and other economic variables. Routines to fit, select, calibrate and explain the models are provided. Details are given in the vignette and in a companion paper.
+License: GPL (>= 3)
+URL: https://github.com/HanomicsIMF/IMFNow
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Depends: R (>= 3.5.0), magrittr, dplyr, tidyr, tidyverse, tidymodels,
+        finetune, workflows, workflowsets (>= 0.1.0), timetk, dials,
+        hardhat, parsnip, baguette, rules, plsmod, modeltime, rangerts,
+        forecast, MCS (>= 0.2.0), countrycode, DALEX, DALEXtra,
+        xgboost, kernlab, dbarts, kknn, probably, glmnet, usemodels,
+        recipes, ggplot2, dfms
+Imports: cli, future, future.apply, np, purrr, rlang, tibble, tune,
+        yardstick
+Suggests: knitr, rmarkdown, rsample, testthat (>= 3.0.0)
+Remotes: hyanworkspace/rangerts
+LazyData: true
+LazyDataCompression: xz
+VignetteBuilder: knitr
+NeedsCompilation: no
+Packaged: 2026-11-10 12:43:12 UTC; root
+Author: Hany Abdel-Latif [aut, cre],
+  Samuele Centorrino [aut],
+  Max Sebastian Dovi [aut],
+  Michele Fornino [ctb] (shared early code),
+  Andrew Tiffin [ctb] (shared early code)
+Maintainer: Hany Abdel-Latif <habdel-latif@imf.org>

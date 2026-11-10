@@ -1,0 +1,174 @@
+---
+title: "Models and Setup"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Models and Setup}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  eval = FALSE
+)
+```
+
+# Default Models
+
+`IMFNow` ships with nine default models stored in `.default_models`, loaded automatically when the package is attached. Each model offers a distinct inductive bias suited to short time-series regression.
+
+| Model | Engine | Tuned Parameters | Fixed Parameters |
+|---|---|---|---|
+| Elastic Net (`Elast`) | glmnet | `penalty`, `mixture` | — |
+| Partial Least Squares (`PLS`) | mixOmics | `num_comp`, `predictor_prop` | — |
+| Random Forest (`RF`) | rangerts | `mtry`, `block_size` | `trees = 1000` |
+| XGBoost (`XGboost`) | xgboost | `tree_depth`, `mtry` | `trees = 1000`, `learn_rate = 0.05`, `sample_size = 0.5` |
+| BART (`BART`) | dbarts | `trees`, `prior_terminal_node_coef`, `prior_terminal_node_expo` | `sigest = 1`, `nskip = 1000` |
+| Cubist (`Cubist`) | Cubist | `committees`, `neighbors`, `max_rules` | — |
+| NNETAR (`NNETAR`) | nnetar | `non_seasonal_ar`, `hidden_units` | `num_networks = 20`, `penalty = 0.1`, `epochs = 100` |
+| ARIMAX (`AR`) | auto_arima | (automatic via BIC) | `seasonal = FALSE`, `D = 0` |
+| Dynamic Factor Model (`DFM`) | dfms | `factors`, `lags` | `tol = 1e-5`, `max.iter = 2500` |
+
+**NNETAR note:** When lags of the dependent variable are already included as predictors (`lags_y > 0`), the internal autoregressive order is fixed at `p = 0` to avoid duplicating the lag structure.
+
+**ARIMAX note:** The AR model receives all exogenous predictors as external regressors (xreg), making it an ARIMAX specification. It uses a time-series recipe that retains the date column as required by the `modeltime` engine.
+
+# Extended Models
+
+An extended suite of 16 models is available via `.extended_models`, which adds the following to the default set:
+
+| Model | Engine | Tuned Parameters |
+|---|---|---|
+| SVM Linear (`SVM_lin`) | kernlab | `cost`, `margin` |
+| SVM Polynomial (`SVM_poly`) | kernlab | `cost`, `degree`, `scale_factor`, `margin` |
+| SVM RBF (`SVM_rbf`) | kernlab | `cost`, `rbf_sigma`, `margin` |
+| K-Nearest Neighbors (`KNN`) | kknn | `neighbors`, `dist_power` |
+| Decision Tree (`Decision_Tree`) | rpart | `cost_complexity`, `tree_depth` |
+| Bagged Trees (`Bagged_Trees`) | rpart | `cost_complexity`, `tree_depth` |
+| MLP (`MLP`) | nnet | `hidden_units`, `penalty`, `epochs` |
+
+These models were removed from the default suite because they are either dominated by other models in the default set (e.g., Decision Tree by Random Forest) or poorly suited to short time series (e.g., KNN, SVMs). They remain available for users who wish to run the full battery.
+
+```{r extended, eval = FALSE}
+# Run with the full 16-model suite
+nowcast_fit <- macroNowcast(
+  formula     = gdp ~ .,
+  data        = uga_data,
+  models_list = .extended_models,
+  seed        = 1234
+)
+```
+
+# Custom Models
+
+You can extend the model list by appending any `parsnip` model specification:
+
+```{r custom-model, eval = FALSE}
+my_models <- .default_models
+my_models$Ridge <- linear_reg(penalty = tune(), mixture = 0) %>%
+  set_mode("regression") %>%
+  set_engine("glmnet")
+```
+
+Or run with a subset:
+
+```{r subset-models, eval = FALSE}
+small_list <- .default_models[c("Elast", "RF", "DFM")]
+```
+
+# Cross-Validation Setup
+
+The `cv_param` argument controls the block-bootstrap cross-validation scheme. The function uses a circular block bootstrap that preserves temporal dependence:
+
+```{r cv-params, eval = FALSE}
+nowcast_fit <- macroNowcast(
+  formula   = gdp ~ .,
+  data      = uga_data,
+  cv_param  = list(
+    reps       = 49,    # number of bootstrap replications
+    block_size = NULL   # NULL = optimal block length via Patton, Politis & White (2009)
+  )
+)
+```
+
+**How it works:** For each replication, `n_obs` overlapping circular blocks of size `b` are constructed (one starting at each observation, wrapping around the end of the series). One block is held out for assessment (last 4 observations), and all blocks overlapping the assessment window are excluded from the training pool to prevent data leakage. The remaining blocks are resampled with replacement to form the training set.
+
+When `block_size = NULL`, the optimal block length is estimated data-adaptively from the dependent variable using `np::b.star`, with a minimum of 4 and a maximum of `n/4`.
+
+# Tuning Grid
+
+The `grid_levels` parameter controls the resolution of the hyperparameter search:
+
+```{r grid, eval = FALSE}
+nowcast_fit <- macroNowcast(
+  formula     = gdp ~ .,
+  data        = uga_data,
+  grid_levels = 25   # higher = more thorough but slower
+)
+```
+
+`grid_levels` candidate configurations per model are drawn from a space-filling design over the tunable parameters (`tune::tune_grid()` with an integer grid), every candidate is evaluated on every block-bootstrap resample, and the configuration with the best mean `metric_select` is refitted on the full sample. The default value of 100 provides adequate coverage of the hyperparameter space; 25 is a common choice for routine runs.
+
+# Evaluation Metrics
+
+The `metric_select` argument accepts any metric name compatible with the `yardstick` package. Common choices:
+
+- `"rmse"` — root mean squared error (default)
+- `"mae"` — mean absolute error
+- `"rsq"` — R-squared
+- `"ccc"` — concordance correlation coefficient (penalizes both imprecision and mean bias)
+- `"huber_loss"` — Huber loss (robust to outliers)
+- `"macf"` — custom metric measuring residual autocorrelation (provided by IMFNow)
+
+```{r metric, eval = FALSE}
+# Use CCC for model selection (good for capturing expansions/contractions)
+nowcast_fit <- macroNowcast(
+  formula       = gdp ~ .,
+  data          = uga_data,
+  metric_select = "ccc"
+)
+```
+
+# Stationarity and Differencing
+
+By default every series is tested with the KPSS test embedded in `forecast::auto.arima()` and first-differenced when a unit root is indicated; the target's nowcast is back-transformed to levels. The `difference` argument overrides this: `"none"` switches the test off, a vector of variable names differences exactly those series, and the `differencing` table of a previous fit replays its decisions (a `tuning = FALSE` refresh from a tuning spec replays them by default). The decisions applied are returned in `nowcast_fit$differencing`.
+
+```{r difference, eval = FALSE}
+fit_auto <- macroNowcast(gdp ~ ., data = uga_data)
+fit_auto$differencing
+
+# Keep every series in levels
+fit_levels <- macroNowcast(gdp ~ ., data = uga_data, difference = "none")
+
+# Refresh with the same transformation as the tuning run (replayed from
+# the spec; equivalently grid_results = fit_auto$all_results with
+# difference = fit_auto$differencing)
+fit_refresh <- macroNowcast(gdp ~ ., data = updated_data, tuning = FALSE,
+                            grid_results = fit_auto$tuning_spec)
+```
+
+# Prediction Intervals
+
+Prediction intervals are computed at multiple confidence levels (80%, 90%, 95%, 99%) by expanding-window (leave-future-out) conformal calibration: each model's selected configuration is refitted on the observations strictly before every calibration date, the absolute errors of those predictions are the conformity scores, and the interval is the point prediction plus or minus their finite-sample quantile. The ensemble interval is additionally scaled by the local disagreement of the top-`top_k` configurations of all models (the multiplicative PCS-UQ calibration). The procedure is related to, but not the same as, jackknife+. The out-of-sample predictions made along the way are returned as `nowcast_oos` and feed the Model Confidence Set. The `conf_level` parameter controls which level is used for the best-model output; all levels are available in `all_models_nowcast`:
+
+```{r intervals, eval = FALSE}
+nowcast_fit <- macroNowcast(
+  formula    = gdp ~ .,
+  data       = uga_data,
+  conf_level = 0.9   # 90% intervals for the best-model nowcast
+)
+
+# All levels available after running outputNowcast()
+diag <- outputNowcast(nowcast_fit, country_iso3 = "UGA")
+diag$all_models_nowcast %>%
+  dplyr::filter(.model_desc == "Ensemble") %>%
+  dplyr::select(date, conf_level, .pred_lower, .pred, .pred_upper)
+```
+
+# Next Steps
+
+- See `vignette("getting-started")` for a quick-start guide.
+- See the companion paper for a full worked example.
+- See `vignette("interpreting-results")` for guidance on reading outputs.

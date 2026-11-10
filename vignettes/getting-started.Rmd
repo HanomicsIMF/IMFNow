@@ -1,0 +1,78 @@
+---
+title: "Getting Started with IMFNow"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting Started with IMFNow}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  eval = FALSE
+)
+```
+
+# Overview
+
+The `IMFNow` package provides a collection of machine learning and statistical models to generate real-time predictions ("nowcasts") of GDP and other economic variables. It wraps the `tidymodels` ecosystem with a streamlined interface designed for short macroeconomic time series.
+
+The default model suite includes nine model classes: Elastic Net, Partial Least Squares (PLS), a time-series Random Forest with block bootstrap, XGBoost, Bayesian Additive Regression Trees (BART), Cubist, Neural Network Autoregression (NNETAR), an ARIMAX benchmark, and a Dynamic Factor Model (DFM). An extended suite of 16 models is also available via `.extended_models`.
+
+Key features:
+
+- **Block-bootstrap cross-validation** with data-adaptive block length for hyperparameter tuning in short samples
+- **Automatic stationarity testing** (KPSS) with first-differencing and back-transformation to levels
+- **Prediction intervals at multiple confidence levels** (80%, 90%, 95%, 99%) via expanding-window (leave-future-out) conformal calibration, with multiplicative PCS-UQ scaling for the ensemble
+- **Weighted ensemble forecasts** and Model Confidence Sets computed on out-of-sample losses for model comparison
+- **SHAP value decomposition** for forecast interpretability
+
+# Installation
+
+```{r install, eval = FALSE}
+devtools::install_github("HanomicsIMF/IMFNow", dependencies = TRUE)
+```
+
+# Quick start
+
+```{r quick-start, eval = FALSE}
+library(IMFNow)
+
+# Load the example data: quarterly panels for Uganda and Brazil from public
+# sources (see ?data_example); the last row's gdp is NA, the quarter to nowcast
+data("data_example", package = "IMFNow")
+uga_data <- data_example[["UGA"]]
+
+# Run nowcast
+nowcast_fit <- macroNowcast(
+  formula     = gdp ~ .,
+  data        = uga_data,
+  models_list = .default_models,
+  seed        = 1234
+)
+
+# View results
+nowcast_fit$best_model_name
+tail(nowcast_fit$nowcast, 1)
+
+# Generate diagnostics
+diag <- outputNowcast(
+  nowcast_fit  = nowcast_fit,
+  country_iso3 = "UGA",
+  start_date   = as.Date("2018-01-01"),
+  display_plots = FALSE,
+  save_plots    = FALSE
+)
+
+diag$prediction_plot   # Best model forecast with prediction interval
+diag$loss_plot         # Model comparison
+diag$shapley_plot      # Variable importance
+```
+
+# Next steps
+
+- See the companion paper for a full worked example with ensemble forecasts, fan charts, and multi-period forecasting.
+- See `vignette("models-and-setup")` for details on model specifications and tuning.
+- See `vignette("interpreting-results")` for guidance on reading outputs and SHAP values.
