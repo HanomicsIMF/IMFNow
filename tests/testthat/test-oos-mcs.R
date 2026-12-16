@@ -134,10 +134,12 @@ test_that("plots name the metric, the target and the model, and carry no empty s
   out <- suppressWarnings(
     outputNowcast(fit, country_iso3 = "USA", display_plots = FALSE, save_plots = FALSE)
   )
-  expect_true(grepl(fit$metric, out$loss_plot$labels$y, fixed = TRUE))
-  expect_true(grepl(fit$metric, out$loss_plot$labels$caption, fixed = TRUE))
+  # the loss plot is horizontal: the metric on the x axis and in the
+  # title; the confidence level in the prediction plot's subtitle
+  expect_true(grepl(fit$metric, out$loss_plot$labels$x, fixed = TRUE))
+  expect_true(grepl(fit$metric, out$loss_plot$labels$title, fixed = TRUE))
   expect_true(grepl("gdp", out$prediction_plot$labels$y, fixed = TRUE))
-  expect_true(grepl("90%", out$prediction_plot$labels$title, fixed = TRUE))
+  expect_true(grepl("90%", out$prediction_plot$labels$subtitle, fixed = TRUE))
   expect_true(grepl(gsub("^normalized_", "", fit$best_model_name),
                     out$shapley_plot$labels$subtitle, fixed = TRUE))
   expect_false(isTRUE(grepl("Source:", out$shapley_plot$labels$caption)))
@@ -172,7 +174,7 @@ run_oos_fixture_ar <- function() {
   df$gdp[n] <- NA
   suppressWarnings(
     macroNowcast(formula = gdp ~ ., data = df,
-                 models_list = .default_models[c("Elast", "AR")],
+                 models_list = .extended_models[c("Elast", "AR")],
                  grid_levels = 3, cv_param = list(reps = 4, block_size = 4), seed = 42,
                  compute_shap = FALSE)
   )

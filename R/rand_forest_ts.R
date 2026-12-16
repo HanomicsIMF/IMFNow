@@ -126,3 +126,31 @@ check_args.rand_forest_ts <- function(object, call = rlang::caller_env()) {
 
   invisible(object)
 }
+
+#' Fit a rangerts forest with the block capped at the sample
+#'
+#' The fit function of the `"rangerts"` engine of [rand_forest_ts()]. It
+#' calls [rangerts::rangerts()] with the moving-block bootstrap and the block
+#' length capped at one less than the number of training rows: `rangerts`
+#' does not refuse a block longer than the sample, it returns `NaN`
+#' predictions, so a tuned block of 30 left the forest without an
+#' out-of-sample record in every calibration window with fewer than 30
+#' training rows, and the Ensemble, which needs every model, with it. The cap
+#' changes nothing where the sample is longer than the block. Called by
+#' parsnip; not meant to be called directly.
+#'
+#' @param x Data frame of predictors.
+#' @param y Numeric outcome.
+#' @param block.size Block length of the moving-block bootstrap.
+#' @param ... Passed to [rangerts::rangerts()].
+#' @return The fitted `rangerts` object, with the block length used in
+#'   `$block.size.used`.
+#' @keywords internal
+#' @export
+fit_rangerts_ts <- function(x, y, block.size = 10L, ...) {
+  n <- NROW(x)
+  bs <- as.integer(min(block.size, max(n - 1L, 2L)))
+  fit <- rangerts::rangerts(x = x, y = y, block.size = bs, ...)
+  fit$block.size.used <- bs
+  fit
+}

@@ -39,7 +39,11 @@ when \code{x} is a bare workflow set.}
 \value{
 \code{extract_tuning()} returns an object of class \code{imfnow_tuning_spec}:
 a list with \code{format_version}, \code{imfnow_version}, \code{r_version},
-\code{tidymodels_versions} (named character vector), \code{created}, \code{target},
+\code{tidymodels_versions} (named character vector of the installed
+versions of the tidymodels packages and, since 0.0.9.9, of the model
+engines, \code{dfms}, \code{forecast}, \code{glmnet}, \code{plsmod}, \code{mixOmics}, \code{rangerts},
+\code{xgboost}, \code{dbarts}, \code{Cubist}, \code{kernlab}, \code{kknn}, \code{rpart} and \code{nnet};
+\code{NA} for one not installed), \code{created}, \code{target},
 \code{predictors} (names before lagging, in the order they entered the
 model), \code{formula}, \code{lags_y}, \code{lags_x}, \code{metric_select}, \code{cv_param},
 \code{seed}, \code{grid_levels}, \code{top_k}, \code{na_handling}, \code{differencing} (the

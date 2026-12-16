@@ -11,12 +11,17 @@ A named list of \code{parsnip} model specifications.
 .default_models
 }
 \description{
-A named list of nine \code{parsnip} model specifications used as the default
+A named list of eight \code{parsnip} model specifications used as the default
 \code{models_list} in \code{\link[=macroNowcast]{macroNowcast()}}: Elastic Net (\code{Elast}), Partial Least
 Squares (\code{PLS}), a time-series random forest with block bootstrap (\code{RF}),
 XGBoost (\code{XGboost}), Bayesian Additive Regression Trees (\code{BART}), Cubist
 rule-based regression (\code{Cubist}), Neural Network Autoregression (\code{NNETAR}),
-an ARIMA/ARIMAX benchmark (\code{AR}), and a Dynamic Factor Model (\code{DFM}).
+and a Dynamic Factor Model (\code{DFM}). The ARIMAX (\code{AR}), a ninth member in
+0.0.7.1, is in \link{.extended_models} since 0.0.9.9: it was rarely
+competitive out of sample, and its refits on the pandemic windows could
+produce predictions of hundreds to thousands of points; the univariate
+reference is the AR(1) benchmark and the
+AR-anchored nowcast, which stay. \code{macroNowcast(models_list = c(.default_models, .extended_models["AR"]))} adds it back.
 The list is built when the package is loaded. It is an ordinary R list:
 subset it (e.g. \code{.default_models[c("Elast", "RF")]}), extend it with your
 own \code{parsnip} specifications, or replace it entirely.

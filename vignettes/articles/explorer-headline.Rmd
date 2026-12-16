@@ -1,0 +1,135 @@
+---
+title: "Explorer: the headline nowcast"
+description: >
+  Compare the AR-anchored Ensemble, the Ensemble, the selected model and the
+  AR(1) benchmark on the example data, with their out-of-sample records and bands.
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+# The explorer's data are computed in advance by
+# pkgdown/explorer/compute_explorer.R; this page only embeds them.
+explorer_dir <- file.path("..", "..", "pkgdown", "explorer")
+```
+
+```{css, echo = FALSE}
+.ex-controls { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: flex-end; margin: 1rem 0 0.5rem; }
+.ex-controls label.ex-field { display: flex; flex-direction: column; font-size: 0.85rem; color: #666666; gap: 0.2rem; }
+.ex-controls select { min-width: 11rem; }
+.ex-series { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0.5rem 0 0.25rem; font-size: 0.95rem; }
+.ex-toggle { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+.ex-swatch { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; vertical-align: -1px; }
+.ex-headline { border: 1px solid #e6e6e6; border-radius: 6px; padding: 0.75rem 1rem; margin: 0.75rem 0; }
+.ex-hero { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
+.ex-hero-num { font-size: 2.2rem; font-weight: 600; line-height: 1.1; }
+.ex-hero-lab { color: #666666; }
+.ex-hero-sub { margin: 0.35rem 0 0; color: #191919; }
+.ex-scores td.num, .ex-scores th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.ex-scores tr.ex-on td { font-weight: 600; }
+#ex-scores { overflow-x: auto; }
+.ex-scores { hyphens: manual; }
+.ex-scores td, .ex-scores th { white-space: nowrap; }
+.ex-note { color: #666666; font-size: 0.9rem; }
+```
+
+The headline nowcast that `outputNowcast()` reports is, by default, the
+**AR-anchored Ensemble**: the weighted Ensemble of the models combined with a
+simple AR(1), the weight chosen on the past out-of-sample record only. This
+page shows what that choice means on the example data shipped with the
+package. Pick a country, a confidence level and the headline rule; switch the
+series on and off to compare their records.
+
+```{r widget}
+dep <- htmltools::htmlDependency(
+  name = "plotly-main", version = "2.25.2",
+  src = system.file("htmlwidgets", "lib", "plotlyjs", package = "plotly"),
+  script = "plotly-latest.min.js"
+)
+data_json <- paste(readLines(file.path(explorer_dir, "headline.json"), warn = FALSE), collapse = "\n")
+htmltools::tagList(
+  dep,
+  htmltools::HTML('
+<div class="ex-controls">
+  <label class="ex-field">Country <select id="ex-panel" class="form-select form-select-sm"></select></label>
+  <label class="ex-field">Confidence level <select id="ex-level" class="form-select form-select-sm"></select></label>
+  <label class="ex-field">Headline rule
+    <select id="ex-rule" class="form-select form-select-sm">
+      <option value="anchored_ensemble">"anchored_ensemble" (default)</option>
+      <option value="ensemble">"ensemble"</option>
+      <option value="best">"best" (as in 0.0.7.1)</option>
+    </select></label>
+</div>
+<div id="ex-headline" class="ex-headline" aria-live="polite"></div>
+<div id="ex-series" class="ex-series" role="group" aria-label="Series shown"></div>
+<div id="ex-chart" role="img" aria-label="Out-of-sample record of the selected series against the observed values"></div>
+<p class="ex-note">Selected model for this country: <strong id="ex-best"></strong>. Lines: out-of-sample
+predictions, each made from the data before its date. Shaded bands: from each series&rsquo; own
+out-of-sample errors at the chosen level. Points at the end: the nowcast of the last quarter.</p>
+<h3>Out-of-sample scores</h3>
+<div id="ex-scores"></div>
+'),
+  htmltools::tags$script(id = "imfnow-explorer-data", type = "application/json", htmltools::HTML(data_json)),
+  htmltools::includeScript(file.path(explorer_dir, "explorer.js"))
+)
+```
+
+## What you are looking at
+
+- **The headline box** shows the nowcast that `outputNowcast()` would report
+  with the chosen `headline` rule, and its band at the chosen level (the band
+  a fit with `conf_level` set to that level reports; the default is 0.9). The rule
+  is a chain: the first series with a finite nowcast is the headline.
+  `"best"` reports the model with the best cross-validated loss, the headline
+  of 0.0.7.1, the previous public release.
+- **The chart** shows, for each series switched on, its out-of-sample record:
+  at every quarter since 2018, the prediction the series made from the data
+  available before that quarter. The band around it comes from the series'
+  own past errors, so bands of different series are comparable. At the
+  nowcast point, a series that can be the headline carries the band the
+  headline box reports for it; for the Ensemble that is the interval `outputNowcast()` reports for it, built from
+  the spread of the models' nowcasts, which can be wider than its record band
+  and asymmetric.
+- **The table** scores every series of the fit on that record: root mean
+  squared error, mean absolute error, mean error (bias) and the RMSE relative
+  to a naive forecast that repeats the last observed value. Lower is better.
+  Column Quarters is the number of quarters scored: the anchored series start later,
+  because their weight on the AR(1) is chosen only once enough earlier
+  quarters exist.
+  The table tests the headline as much as it supports it: the anchored
+  Ensemble does not score best in every country (on Brazil the Ensemble and
+  the AR(1) beat it on RMSE), and a record of some forty quarters cannot
+  separate series whose scores differ by a few tenths of a point.
+
+## How it was computed
+
+```{r settings, results = "asis"}
+meta <- jsonlite::fromJSON(file.path(explorer_dir, "headline.json"))$meta
+cat("Computed in advance with IMFNow ", meta$version, ": `", meta$settings, "`, for each country of ",
+    "`data_example`. Nothing on this page is estimated in your browser.\n", sep = "")
+```
+
+The record is a pseudo out-of-sample exercise on the snapshot of the example
+data (October 2026): every prediction uses only earlier quarters, but of the
+current vintage, so it does not reproduce the data revisions a forecaster
+faced at the time. Read the scores as a comparison between the series, not as
+the accuracy of a nowcast made in real time.
+
+## Reproduce it
+
+```{r reproduce, echo = TRUE, eval = FALSE}
+library(IMFNow)
+data("data_example", package = "IMFNow")
+
+fit <- macroNowcast(gdp ~ ., data = data_example[["UGA"]],
+                    models_list = .default_models, seed = 1234)
+out <- outputNowcast(fit, country_iso3 = "UGA", start_date = as.Date("2018-01-01"))
+
+out$headline          # the headline nowcast and its band
+out$headline_plot     # the chart of the anchored Ensemble and the selected model
+out$oos_loss_table    # the scores of the table above
+
+# The headline of earlier versions: the selected model
+outputNowcast(fit, country_iso3 = "UGA", headline = "best")$headline
+```
+
+See `vignette("interpreting-results")`, section "The headline", for the details.

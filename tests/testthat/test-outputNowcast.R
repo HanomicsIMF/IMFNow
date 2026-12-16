@@ -240,3 +240,88 @@ test_that("outputNowcast exports CSV files when requested", {
   # Cleanup
   file.remove(file.path(tmp, csv_files))
 })
+
+# =============================================================================
+# 10. The panel label (ISO3 code, any label, or country_name) and the
+#     reworked plots
+# =============================================================================
+
+test_that("the panel label comes from the code, from any label or from country_name", {
+  expect_identical(IMFNow:::.panel_label("UGA"), "Uganda")
+  expect_no_warning(lab <- IMFNow:::.panel_label("Euro area"))
+  expect_identical(lab, "Euro area")
+  expect_identical(IMFNow:::.panel_label("UGA", country_name = "Uganda (test)"), "Uganda (test)")
+  expect_error(IMFNow:::.panel_label(c("UGA", "KEN")), "single string")
+  expect_error(IMFNow:::.panel_label("UGA", country_name = ""), "non-empty string")
+})
+
+test_that("the plots carry the label, the band, the ranking and the predictors' contributions", {
+  skip_on_cran()
+  fit <- run_minimal_nowcast_for_output()
+  plot_labs <- function(p) if (exists("get_labs", asNamespace("ggplot2"))) ggplot2::get_labs(p) else p$labels
+  geoms <- function(p) vapply(p$layers, function(l) class(l$geom)[1], character(1))
+  tmp <- withr::local_tempdir()
+
+  out <- suppressWarnings(outputNowcast(fit, country_iso3 = "UGA", start_date = as.Date("2010-01-01"),
+                                        save_path = tmp, save_plots = TRUE,
+                                        display_plots = FALSE))
+  # titles name the panel, the target and the metric
+  expect_identical(plot_labs(out$prediction_plot)$title, "Uganda: gdp nowcast")
+  expect_identical(plot_labs(out$loss_plot)$title, paste0("Uganda: cross-validated ", fit$metric, " by model"))
+  expect_match(plot_labs(out$shapley_plot)$title, "^Uganda: Shapley decomposition of the gdp nowcast \\(2019-10\\)$")
+
+  # prediction plot: ribbon for the band, lines, the nowcast point; the
+  # headline nowcast with its interval in the caption
+  expect_true(all(c("GeomRibbon", "GeomLine", "GeomPoint") %in% geoms(out$prediction_plot)))
+  nd <- max(fit$nowcast$date)
+  last <- fit$nowcast[fit$nowcast$date == nd, ]
+  fmt <- function(x) formatC(x, format = "f", digits = 2)
+  expect_identical(plot_labs(out$prediction_plot)$caption,
+                   paste0("Nowcast 2019-10: ", fmt(last$.pred), " (", round(100 * fit$conf_level), "% interval ",
+                          fmt(last$.pred_lower), " to ", fmt(last$.pred_upper), ")."))
+  ribbon <- out$prediction_plot$layers[[which(geoms(out$prediction_plot) == "GeomRibbon")]]$data
+  expect_true(all(is.finite(ribbon$lower) & is.finite(ribbon$upper)))
+  pts <- out$prediction_plot$layers[[which(geoms(out$prediction_plot) == "GeomPoint")]]$data
+  expect_identical(pts$date, nd)
+
+  # loss plot: a range and a point per model, the best model flagged
+  expect_true(all(c("GeomLinerange", "GeomPoint") %in% geoms(out$loss_plot)))
+  lt <- out$loss_plot$data
+  expect_setequal(as.character(lt$model), gsub("^normalized_", "", fit$all_results$wflow_id))
+  expect_identical(as.character(lt$model[lt$best]), gsub("^normalized_", "", fit$best_model_name))
+  expect_identical(as.character(lt$model[1]), gsub("^normalized_", "", fit$best_model_name))
+
+  # Shapley plot: the predictors only; the lagged level of the differenced
+  # target in the caption, still in norm_shapley
+  expect_identical(fit$nonstat_depvar, 1)
+  expect_true("Lagged GDP" %in% out$norm_shapley$variable)
+  bars <- out$shapley_plot$data
+  expect_false("Lagged GDP" %in% bars$variable)
+  predictors <- setdiff(out$norm_shapley$variable, "Lagged GDP")
+  if (length(predictors) > 0) {
+    expect_setequal(bars$variable, predictors)
+  } else {
+    # a sparse fit that kept no predictor: one placeholder row, named in the caption
+    expect_identical(bars$variable, "(no predictor contributes)")
+    expect_match(plot_labs(out$shapley_plot)$caption, "No predictor contributes", fixed = TRUE)
+  }
+  lagged <- out$norm_shapley$contribution[out$norm_shapley$variable == "Lagged GDP"]
+  expect_match(plot_labs(out$shapley_plot)$caption, "last quarter's level", fixed = TRUE)
+  expect_match(plot_labs(out$shapley_plot)$caption, fmt(lagged), fixed = TRUE)
+  expect_match(plot_labs(out$shapley_plot)$subtitle, fmt(out$intercept), fixed = TRUE)
+
+  # the files are named after the label
+  expect_true(file.exists(file.path(tmp, "figs", "nowcast_Uganda.png")))
+  expect_true(file.exists(file.path(tmp, "figs", "loss_comparison_Uganda.png")))
+  expect_true(file.exists(file.path(tmp, "figs", "shapley_values_Uganda.png")))
+
+  # a free label, and country_name: in the titles and the file names, with
+  # characters a path cannot hold replaced
+  out2 <- suppressWarnings(outputNowcast(fit, country_iso3 = "Euro/area", save_path = tmp, save_plots = TRUE,
+                                         display_plots = FALSE))
+  expect_identical(plot_labs(out2$prediction_plot)$title, "Euro/area: gdp nowcast")
+  expect_true(file.exists(file.path(tmp, "figs", "nowcast_Euro_area.png")))
+  out3 <- suppressWarnings(outputNowcast(fit, country_iso3 = "UGA", country_name = "Uganda (test)",
+                                         display_plots = FALSE, save_plots = FALSE))
+  expect_identical(plot_labs(out3$loss_plot)$title, paste0("Uganda (test): cross-validated ", fit$metric, " by model"))
+})

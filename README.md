@@ -21,7 +21,7 @@ devtools::install_github("hyanworkspace/rangerts", dependencies = TRUE)
 Or install from a source tarball of a release:
 
 ```r
-install.packages("IMFNow_0.0.7.1.tar.gz", repos = NULL, dependencies = TRUE)
+install.packages("IMFNow_0.0.9.9.tar.gz", repos = NULL, dependencies = TRUE)
 ```
 
 If you wish to build the vignettes, add the option `build_vignettes = TRUE` to

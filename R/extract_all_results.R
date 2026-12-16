@@ -85,34 +85,41 @@
 #' @keywords internal
 #' @noRd
 .ar_predict_impl <- function(train_data, test_data, target_variable) {
+  # Regressors: the columns that vary and are not collinear over the training
+  # rows (see .xreg_cols_keep()); the same columns for the test rows.
   xreg_train <- .extract_xreg_impl(train_data, target_variable)
-  xreg_test  <- .extract_xreg_impl(test_data, target_variable)
+  keep       <- .xreg_cols_keep(xreg_train)
+  xreg_train <- if (length(keep)) xreg_train[, keep, drop = FALSE] else NULL
+  xreg_test  <- if (length(keep)) .extract_xreg_impl(test_data, target_variable)[, keep, drop = FALSE] else NULL
+  y <- train_data[[target_variable]]
   h <- nrow(test_data)
-  # Try ARIMAX; fall back to ARIMA without xreg on failure
-  fit_auto <- tryCatch(
-    forecast::auto.arima(train_data[[target_variable]], xreg = xreg_train,
-                         seasonal = FALSE, D = 0, ic = "bic"),
-    error = function(e) forecast::auto.arima(train_data[[target_variable]],
-                                              seasonal = FALSE, D = 0, ic = "bic")
-  )
+  # ARIMAX order; univariate order when the ARIMAX search fails
+  fit_auto <- NULL
+  if (!is.null(xreg_train)) {
+    fit_auto <- tryCatch(
+      forecast::auto.arima(y, xreg = xreg_train, seasonal = FALSE, D = 0, ic = "bic"),
+      error = function(e) NULL)
+  }
+  has_xreg <- !is.null(fit_auto) && !is.null(fit_auto$xreg)
+  if (is.null(fit_auto)) fit_auto <- forecast::auto.arima(y, seasonal = FALSE, D = 0, ic = "bic")
   ar_ord <- forecast::arimaorder(fit_auto)
-  has_xreg <- !is.null(xreg_train) && !is.null(fit_auto$xreg)
   # forecast::Arima() (not stats::arima()) so that the regressor matrix is
-  # stored in the fitted object. With stats::arima(), forecast() has to
-  # re-evaluate the `xreg` expression recorded in the model call inside its
-  # own frame, which fails for anything but a global object; the ARIMAX
-  # prediction then errored in every calibration window (0.0.5.x).
-  xr_train <- if (has_xreg) xreg_train else NULL
-  xr_test  <- if (has_xreg) xreg_test  else NULL
-  fit <- tryCatch(
-    forecast::Arima(train_data[[target_variable]], order = ar_ord,
-                    xreg = xr_train, method = "CSS"),
-    error = function(e) {
-      xr_test <<- NULL
-      forecast::Arima(train_data[[target_variable]], order = ar_ord, method = "CSS")
-    }
-  )
-  as.numeric(forecast::forecast(fit, h = h, xreg = xr_test)$mean)
+  # stored in the fitted object. The univariate fallback is a call without
+  # the `xreg` argument: `xreg = <variable holding NULL>` stores no matrix,
+  # and forecast() then evaluates the call's `xreg` expression in its own
+  # frame, which fails ("object 'xr_train' not found"). That is how the
+  # fallback silently returned NA for every window whose ARIMAX search
+  # failed, up to 0.0.8.0.
+  fit <- NULL
+  if (has_xreg) {
+    fit <- tryCatch(forecast::Arima(y, order = ar_ord, xreg = xreg_train, method = "CSS"),
+                    error = function(e) NULL)
+  }
+  if (is.null(fit)) {
+    fit <- forecast::Arima(y, order = ar_ord, method = "CSS")
+    xreg_test <- NULL
+  }
+  as.numeric(forecast::forecast(fit, h = h, xreg = xreg_test)$mean)
 }
 
 #' Fit one model configuration and predict (internal)
@@ -319,45 +326,60 @@
     jk_train <- data_fit[seq_len(tt - 1), ]
     jk_test  <- data_fit[tt, , drop = FALSE]
 
+    # Every failed refit of this window, one row per model and stage, for
+    # the "failed_fits" attribute of extract_all_results() and the
+    # diagnostics of macroNowcast(). Until 0.0.8.0 the failures were caught
+    # and turned into NA without a trace.
+    errs <- list()
+    note_error <- function(model, stage, e) {
+      errs[[length(errs) + 1L]] <<- data.frame(.model_desc = model, stage = stage,
+                                                message = conditionMessage(e),
+                                                stringsAsFactors = FALSE)
+    }
+
     # Fit each model's top-K configurations once for this window; the shared
     # fits provide the within-model ensemble (weighted), the config-level
     # pseudo-population (raw), and, where the select_best() configuration is
-    # unambiguously identified, the best-config prediction.
-    jk_shared <- tryCatch({
-      lapply(seq_along(model_names), function(ll)
+    # unambiguously identified, the best-config prediction. Errors are caught
+    # per model: one model's failing refit costs that model's quantities
+    # only, not the other models' pools for the window (until 0.0.8.0 a
+    # single tryCatch around all models emptied every model's pools).
+    jk_shared <- lapply(seq_along(model_names), function(ll) {
+      tryCatch(
         .topk_predictions_impl(ll, jk_train, jk_test, model_names,
                                model_configs, best_config_info,
-                               target_variable, seed))
-    }, error = function(e) NULL)
-
-    # Within-model ensemble predictions (for per-model conformity scores)
-    jk_within <- if (is.null(jk_shared)) rep(NA_real_, length(model_names)) else
-      sapply(jk_shared, function(x) x$weighted)
-
-    # Best-config predictions (for the outer ensemble conformity scores and
-    # the per-model conformity scores); models whose
-    # select_best() configuration could not be reused fall back to the
-    # original refit. Errors are caught per model, so one model's failing
-    # refit yields NA for that model only and every other model's prediction
-    # survives. The ensemble score gates test all(!is.na(jk_best)), so a
-    # window with any failure is excluded from the ensemble pools exactly as
-    # it was when a single error invalidated the whole vector.
-    jk_best <- sapply(seq_along(model_names), function(ll) {
-      tryCatch({
-        b <- if (is.null(jk_shared)) NULL else jk_shared[[ll]]$best
-        if (is.null(b)) {
-          .best_config_fit_impl(ll, jk_train, jk_test, model_names,
-                                model_configs, best_config_info,
-                                target_variable, seed)
-        } else b
-      }, error = function(e) NA_real_)
+                               target_variable, seed),
+        error = function(e) { note_error(model_names[ll], "top-k refit", e); NULL })
     })
 
-    # Per-model config-level predictions at this cal point
-    jk_by_model <- if (is.null(jk_shared)) vector("list", length(model_names)) else
-      lapply(jk_shared, function(x) x$raw)
+    # Within-model ensemble predictions (for per-model conformity scores)
+    jk_within <- vapply(jk_shared, function(x)
+      if (is.null(x) || is.null(x$weighted)) NA_real_ else as.numeric(x$weighted)[1], numeric(1))
 
-    list(tt = tt, within = jk_within, best = jk_best, by_model = jk_by_model)
+    # Best-config predictions (for the outer ensemble conformity scores and
+    # the per-model conformity scores); models whose select_best()
+    # configuration could not be reused fall back to the original refit.
+    # Errors are caught per model, so one model's failing refit yields NA for
+    # that model only and every other model's prediction survives. The
+    # ensemble score gates test all(!is.na(jk_best)), so a window with any
+    # failure is excluded from the ensemble pools.
+    jk_best <- vapply(seq_along(model_names), function(ll) {
+      tryCatch({
+        b <- if (is.null(jk_shared[[ll]])) NULL else jk_shared[[ll]]$best
+        if (is.null(b)) {
+          b <- .best_config_fit_impl(ll, jk_train, jk_test, model_names,
+                                     model_configs, best_config_info,
+                                     target_variable, seed)
+        }
+        as.numeric(b)[1]
+      }, error = function(e) { note_error(model_names[ll], "best-configuration refit", e); NA_real_ })
+    }, numeric(1))
+
+    # Per-model config-level predictions at this cal point
+    jk_by_model <- lapply(jk_shared, function(x) if (is.null(x)) NULL else x$raw)
+
+    list(tt = tt, within = jk_within, best = jk_best, by_model = jk_by_model,
+         errors = if (length(errs)) do.call(rbind, errs) else NULL)
   })
 }
 
@@ -382,33 +404,65 @@
 #' @param cal_wts Numeric ensemble weights aligned with `model_names`.
 #' @param window_n Integer vector: number of training observations behind each
 #'   calibration point.
+#' @param ensemble The combiner, `"inverse_loss"` or `"median"` (see
+#'   [.ensemble_rows()]).
+#' @param guarded Logical matrix of the shape of `best_mat`: the predictions
+#'   the plausibility guard set aside, and the columns of the models the
+#'   cross-validation guard dropped (not members of the Ensemble); NULL for
+#'   none.
+#' @param min_members The floor on the Ensemble's membership (see
+#'   [.ensemble_rows()]); NULL for the every-member rule.
+#' @param suite Logical vector over `model_names`: the models of the suite
+#'   (those the cross-validation guard kept), whose missing predictions are
+#'   listed in the attribute "members_missing".
 #' @return Data frame with columns `date`, `.model_desc`, `.pred_oos`,
-#'   `actual`, `window_n`; zero rows when nothing was calibrated.
+#'   `actual`, `window_n`, `n_members` (the Ensemble's members at the date on
+#'   its rows, `NA` on the models' rows); zero rows when nothing was
+#'   calibrated. The attribute "members_missing" lists the dates where the
+#'   Ensemble lacked a member of the suite (`date`, `n_members`, `missing`,
+#'   the models' names separated by "; ").
 #' @keywords internal
 #' @noRd
 .oos_prediction_table <- function(dates, best_mat, actual, model_names,
-                                  cal_wts, window_n) {
+                                  cal_wts, window_n, ensemble = "inverse_loss",
+                                  guarded = NULL, min_members = NULL,
+                                  suite = rep(TRUE, length(model_names))) {
   empty <- data.frame(date = as.Date(character(0)),
                       .model_desc = character(0), .pred_oos = numeric(0),
-                      actual = numeric(0), window_n = integer(0),
+                      actual = numeric(0), window_n = integer(0), n_members = integer(0),
                       stringsAsFactors = FALSE)
-  if (length(dates) == 0L) return(empty)
+  missing_empty <- data.frame(date = as.Date(character(0)), n_members = integer(0),
+                              missing = character(0), stringsAsFactors = FALSE)
+  if (length(dates) == 0L) { attr(empty, "members_missing") <- missing_empty; return(empty) }
   best_mat <- matrix(best_mat, nrow = length(dates))
+  if (is.null(guarded)) guarded <- matrix(FALSE, nrow(best_mat), ncol(best_mat))
   out <- lapply(seq_along(model_names), function(ll) {
     data.frame(date = dates, .model_desc = model_names[ll],
                .pred_oos = as.numeric(best_mat[, ll]), actual = actual,
-               window_n = as.integer(window_n), stringsAsFactors = FALSE)
+               window_n = as.integer(window_n), n_members = NA_integer_, stringsAsFactors = FALSE)
   })
-  complete <- stats::complete.cases(best_mat)
+  ens_all  <- .ensemble_rows(best_mat, cal_wts, ensemble, guarded, min_members)
+  n_mem    <- attr(ens_all, "n_members")
+  complete <- !is.na(ens_all)
   if (any(complete)) {
-    ens <- as.numeric(best_mat[complete, , drop = FALSE] %*% cal_wts)
+    ens <- as.numeric(ens_all[complete])
     out[[length(out) + 1L]] <- data.frame(
       date = dates[complete], .model_desc = "Ensemble", .pred_oos = ens,
       actual = actual[complete], window_n = as.integer(window_n[complete]),
-      stringsAsFactors = FALSE)
+      n_members = as.integer(n_mem[complete]), stringsAsFactors = FALSE)
   }
   res <- do.call(rbind, out)
   rownames(res) <- NULL
+  # the dates where a member of the suite is missing from the Ensemble (its
+  # prediction NA, or set aside by the per-date guard), Ensemble or not
+  member <- is.finite(best_mat) & !guarded
+  lacking <- which(rowSums(!member[, suite, drop = FALSE]) > 0L)
+  missing <- if (length(lacking)) data.frame(
+    date = dates[lacking], n_members = as.integer(n_mem[lacking]),
+    missing = vapply(lacking, function(i) paste(model_names[suite & !member[i, ]], collapse = "; "), character(1)),
+    stringsAsFactors = FALSE) else missing_empty
+  rownames(missing) <- NULL
+  attr(res, "members_missing") <- missing
   res
 }
 
@@ -445,19 +499,227 @@
 #' the CV metric) used to form the within-model ensemble and the multiplicative
 #' pseudo-population. Larger values capture more hyperparameter uncertainty at
 #' linear cost in the jackknife loop. Defaults to \code{10}.
+#' @param calib_exclude,calib_start The calibration pool (see the section of
+#'   that name): \code{calib_exclude}, a range \code{c(first, last)} of dates
+#'   (class \code{Date}, or strings \code{as.Date()} reads) whose calibration
+#'   errors are dropped from the pool, both ends included;
+#'   \code{calib_start}, a date before which they are dropped. The two
+#'   combine. \code{NULL} (the default for both) keeps every date.
+#' @param ensemble The combiner of the Ensemble (see the section "Combiner
+#'   and plausibility guard"): \code{"inverse_loss"} (default), the mean of
+#'   the models' predictions weighted by the inverse of their cross-validated
+#'   loss (or \code{weights = FALSE} for equal weights), or \code{"median"},
+#'   their median.
+#' @param guard_k The per-date plausibility guard: a positive number, the
+#'   multiple of the target's range over the training window beyond which a
+#'   model's prediction is set aside at a date (see the same section), or
+#'   \code{NULL} for no guard. Default 3.
+#' @param cv_guard_k The cross-validation guard: a positive number, the
+#'   multiple of the suite's median cross-validated loss beyond which a model
+#'   leaves the Ensemble for the whole run (see the same section), or
+#'   \code{NULL} for no guard. Default 3.
+#' @param ensemble_min_share The floor on the Ensemble's membership (see the
+#'   same section): the Ensemble exists at a date when at least this share
+#'   of the suite, and at least two models, produced a finite prediction
+#'   there. Default 0.5; \code{NULL} requires every member, the rule before
+#'   0.0.9.9.
 #'
+#' @param refit_check_k The multiple of the cross-validated error above which
+#'   a model's in-sample error flags its fit (see the section "Refit
+#'   consistency check"). Default 3; \code{NULL} or a non-finite value
+#'   switches the flag off (the table is still returned).
+#' @param keep_fits Whether to attach the full-sample fit of every model to
+#'   the returned table as the attribute \code{"model_fits"} (a named list
+#'   of fitted workflows), which [macroNowcast()] asks for to decompose the
+#'   top-ranked models' nowcasts and strips before storing the table.
+#'   Default \code{FALSE}: the fits carry their timings, so two otherwise
+#'   identical tables would not compare equal with them attached.
 #' @return A data frame containing the calibrated forecasts and their corresponding confidence
 #' intervals at each requested confidence level. The \code{conf_level} column identifies the level.
+#' The attribute \code{"cv_guard"} is the table of the cross-validation guard
+#' (\code{wflow_id}, \code{mean}, \code{ratio}, \code{dropped}) and the
+#' attribute \code{"ensemble_members"} the dates where the Ensemble lacked a
+#' member of the suite (\code{date}, \code{n_members}, \code{missing}; see
+#' the section "Combiner and plausibility guard").
 #' The attribute \code{"oos_predictions"} holds the out-of-sample predictions
 #' made for every model (and the Ensemble) at each conformal calibration point:
 #' a data frame with columns \code{date}, \code{.model_desc}, \code{.pred_oos},
-#' \code{actual} and \code{window_n} (training observations behind the
-#' prediction). Each prediction comes from a model refitted on data strictly
+#' \code{actual}, \code{window_n} (training observations behind the
+#' prediction) and \code{n_members} (the Ensemble's members at the date, on
+#' its rows). Each prediction comes from a model refitted on data strictly
 #' before its date (expanding windows with \code{conf_method = "jackknife"},
 #' the first temporal half with \code{"split"}). \code{\link{macroNowcast}}
 #' stores this table as \code{nowcast_oos}, and \code{\link{outputNowcast}}
 #' uses it as the loss input of the Model Confidence Set. When the target was
 #' differenced the values are in first differences.
+#'
+#' The table covers the fitted sample (\code{nowcast_fit$data_fit}) and the
+#' nowcast rows (target \code{NA}). A historical row with an observed target
+#' that is out of the fitted sample because a predictor is missing there is
+#' predicted by no model: it is no calibration date, and the recipe's
+#' imputation cannot fill a row whose other predictors are missing as well.
+#'
+#' The attribute \code{"failed_fits"} lists the refits that failed in the
+#' calibration windows (\code{date}, \code{.model_desc}, \code{stage},
+#' \code{message}; zero rows when none). A failed refit is \code{NA} in the
+#' record and contributes no conformity score; the other models' predictions
+#' and pools for that window are unaffected. A model whose prediction over
+#' the table itself fails is listed with stage \code{"table"}: its rows are
+#' \code{NA}, it has no nowcast, and the others are unaffected.
+#' \code{\link{macroNowcast}}
+#' returns the table in \code{$diagnostics$failed_fits} and warns once.
+#'
+#' The ARIMAX refits use the regressors that vary over the training rows and
+#' are not collinear (a pegged exchange rate, constant in the fitted units,
+#' is left out); when the ARIMAX search fails anyway, a univariate ARIMA of
+#' the selected order takes its place for that window. The rolling ARIMAX
+#' forecasts that fill the AR row of the table are labelled by the dates the
+#' windows predict, so rows dropped before or inside the fitted sample (a
+#' ragged start, a missing outturn) do not shift them.
+#'
+#' @section Combiner and plausibility guard:
+#' The Ensemble is the inverse-cross-validated-loss weighted mean of the
+#' models' predictions, at every date of the prediction table and at every
+#' calibration date of the out-of-sample record. The weights give every
+#' model some weight, so one wild prediction (the ARIMAX engine with a dozen
+#' regressors on a short early window, say, which can miss by hundreds of
+#' points) enters the Ensemble, its conformity scores and the record on
+#' which the AR-anchored weights are chosen.
+#'
+#' In practice the weights are close to equal, and that is the intended
+#' behaviour. The weight of a model is the inverse of its cross-validated
+#' loss (the mean of its selected configuration over the resamples; for the
+#' concordance metrics \code{ccc} and \code{rsq} the metric itself, floored
+#' at zero), normalised over the suite; a loss of zero or below receives no
+#' weight, and when no model has a positive one the weights are equal
+#' (\code{weights = FALSE} gives equal weights outright). The models of a
+#' suite are tuned on the same resamples and their losses are close, so the
+#' weights are too: in a suite of eight, each weight is typically within a
+#' few hundredths of the equal weight of 0.125. Sharper schemes (inverse
+#' squared losses, weights from the out-of-sample record, a trimmed mean,
+#' equal weights) change the out-of-sample accuracy of the Ensemble by
+#' amounts within the noise of a short evaluation, while weights from the
+#' record tend to concentrate on one model and equal weights give an
+#' exploding model a much larger share of the Ensemble.
+#' So the package keeps the inverse-loss weights. Where a model's loss is
+#' far from the others' the remedy is the cross-validation guard below, not a
+#' sharper weight, and \code{ensemble = "median"} is the robust alternative
+#' to any weighting.
+#' \code{ensemble = "median"} replaces the weighted mean by the median of the
+#' models' predictions, everywhere the Ensemble is formed; its bands are
+#' built as before (the studentised construction from the same
+#' pseudo-population, or the additive rule on its own errors). The
+#' plausibility guard, \code{guard_k}, sets aside, at each date, any model's
+#' prediction further than \code{guard_k} times the target's range (over the
+#' training window) from the median of that date's predictions: the
+#' prediction is \code{NA} in the out-of-sample record, the Ensemble is formed
+#' from the other models (weights renormalised), and no score pool, not even
+#' the model's own, receives the window; the attribute \code{"guarded"} lists
+#' every prediction the rule reached (\code{date}, \code{.model_desc},
+#' \code{.pred} and \code{center} in the units the models were fitted in,
+#' first differences for a differenced target; \code{threshold};
+#' \code{stage}, \code{"calibration"} for a calibration window or
+#' \code{"table"} for a row of the prediction table, the in-sample rows
+#' included; \code{set_aside}). In the prediction table a flagged model keeps
+#' its own row; it merely leaves the Ensemble. Two safeguards: a date with
+#' fewer than three finite predictions is never guarded, and a date where the
+#' rule would flag half or more of its finite predictions is left alone (its
+#' median is no centre to trust); such rows appear in \code{"guarded"} with
+#' \code{set_aside = FALSE}. The rule needs a sane majority: with two of
+#' three models exploding the same way, the third is the odd one out and is
+#' set aside. The guard is also off when
+#' the threshold is not finite or not positive.
+#'
+#' The Ensemble at a date is the combination of the members that predicted
+#' there: the models the cross-validation guard kept, whose
+#' prediction is finite and not set aside by the per-date guard. It exists
+#' when at least \code{ensemble_min_share} of the suite, and at least two
+#' models, are members (\code{max(2, ceiling(m * share))} of \code{m}, the
+#' default share 0.5: four of eight, two of three); otherwise the date has no
+#' Ensemble. The surviving weights are renormalised, so on a date where
+#' every member predicted the Ensemble is the one of every earlier version.
+#' The out-of-sample record carries the number of members on the Ensemble's
+#' rows (\code{n_members}), and the attribute \code{"ensemble_members"}
+#' lists the dates where a member was missing and which (\code{date},
+#' \code{n_members}, \code{missing}). Before 0.0.9.9 the Ensemble existed only
+#' where every model predicted, so one failed refit, or one model whose
+#' tuned block exceeded the training rows of the early windows, removed the
+#' date from the Ensemble's record, its score pool and the Model Confidence
+#' Set's loss matrix, at no gain in accuracy. \code{ensemble_min_share =
+#' NULL} restores that rule.
+#'
+#' The cross-validation guard, \code{cv_guard_k}, acts on a model rather than
+#' on a prediction: a model whose cross-validated loss (the mean of its
+#' selected configuration, the quantity the weights are built on) exceeds
+#' \code{cv_guard_k} times the median over the suite leaves the Ensemble for
+#' the whole run. It keeps its own rows in the prediction table, the
+#' out-of-sample record and the loss tables, with its own band; it is not a
+#' member of the Ensemble at any date (the surviving weights are
+#' renormalised; under \code{ensemble = "median"} the median is over the
+#' members), contributes nothing to the Ensemble's score pool or to the
+#' pseudo-population of its nested interval, and the Ensemble's record, on
+#' which the AR-anchored nowcast is built, is formed without it. The selected
+#' model is never dropped, nor is any model of a suite of fewer than three,
+#' and the guard does not apply to a concordance metric (\code{ccc},
+#' \code{rsq}). The attribute \code{"cv_guard"} lists every model with its
+#' cross-validated loss, its ratio to the median and whether it was dropped;
+#' a message names the dropped models at the call.
+#'
+#' Both guards are on by default, at 3. The per-date guard
+#' at 3 repairs the cases it is meant for (linear models whose predictions
+#' explode in the rebound after a crisis quarter, many target ranges from
+#' the date's median) while setting aside fewer honest extreme calls of a
+#' crisis quarter than 2, and far fewer than 1, which would also set aside
+#' many correct ones. The cross-validation guard at 3 is meant for a clearly
+#' broken model, one whose cross-validated loss is several times the median,
+#' and leaves sound models alone, which a threshold of 2 does not always do.
+#' \code{guard_k = NULL, cv_guard_k = NULL} turns both guards off.
+#'
+#' @section Refit consistency check:
+#' Each model of the table is refitted once on the fitted sample with its
+#' selected configuration (the selected model's fit is reused). The
+#' attribute \code{"refit_check"} compares, model by model, the in-sample
+#' error of that fit over the fitted sample with the cross-validated error
+#' of the same configuration, both in the units the models were fitted in
+#' (first differences for a differenced target) and for the tuning metric
+#' when it is \code{"rmse"} or \code{"mae"} (the RMSE otherwise, with the
+#' ratio \code{NA}). A model is \code{flagged} when the ratio exceeds
+#' \code{refit_check_k} (default 3) or when its fitted values are constant
+#' (standard deviation below one percent of the target's): the fit is then
+#' not the model the tuning validated, whatever the cause (a sample the
+#' tuning did not see, a degenerate factor step, an engine that silently
+#' returned a constant). The check reports and does not act: the model
+#' keeps its rows and its Ensemble membership. \code{\link{macroNowcast}}
+#' carries the table in \code{$diagnostics$refit_check} and warns once on
+#' the flagged models. An in-sample error well below the cross-validated
+#' one is the normal case for a flexible learner and is not flagged.
+#'
+#' @section Calibration pool:
+#' Every band is calibrated on the absolute out-of-sample errors of its
+#' predictor over the calibration dates (the expanding windows, or the split
+#' block). A period of exceptional errors in that record widens every band
+#' built afterwards for as long as its scores stay in the pool: with the
+#' pandemic quarters in it, the 90 and 95 percent bands can cover the
+#' outturn nearly every time, at about twice the width that nominal
+#' coverage needs.
+#' \code{calib_exclude} and \code{calib_start} restrict the pool to part of the
+#' record: the errors of the excluded dates enter no conformity score, for
+#' the per-model additive scores, the Ensemble's additive and studentised
+#' scores and the per-model studentised scores alike. Nothing else changes:
+#' the quantile rule keeps its finite-sample correction, so a smaller pool
+#' makes an infinite band more likely at the higher levels (a finite 95
+#' percent band needs 19 scores, a 99 percent band 99: for a record that
+#' starts in 2016 with the pandemic quarters excluded, a model's 95 percent
+#' band becomes finite around 2023, the Ensemble's later, as the evidence
+#' note reports); the out-of-sample record (\code{"oos_predictions"}) keeps
+#' every date; the point predictions are untouched. Both ends of
+#' \code{calib_exclude} are included, and quarterly dates are the first day
+#' of the quarter, so \code{c("2020-01-01", "2021-12-31")} drops 2020Q1 to
+#' 2021Q4. The attribute \code{"calibration_pool"} of the result
+#' records, for every calibration date, whether it is in the pool. Which
+#' dates to keep is the user's choice; the evidence supports excluding
+#' 2020Q1 to 2021Q4 for year-on-year growth, at the price of some
+#' under-coverage at 80 percent in a few countries.
 #'
 #' @details With \code{conf_method = "jackknife"}, the expanding-window
 #' calibration windows are statistically independent and may execute
@@ -505,17 +767,44 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
                                 weights = TRUE,
                                 conf_method = c("jackknife", "split"),
                                 individual_multiplicative = FALSE,
-                                top_k = 10L){
+                                top_k = 10L,
+                                calib_exclude = NULL,
+                                calib_start = NULL,
+                                ensemble = c("inverse_loss", "median"),
+                                guard_k = 3,
+                                cv_guard_k = 3,
+                                ensemble_min_share = 0.5,
+                                refit_check_k = 3,
+                                keep_fits = FALSE){
 
   # Ensure the primary conf_level is included in the set
   conf_levels <- sort(unique(c(conf_levels, conf_level)))
 
   conf_method <- match.arg(conf_method)
+  calib_pool  <- .calib_pool_spec(calib_exclude, calib_start)
+  ensemble    <- match.arg(ensemble)
+  guard_k     <- .guard_k_spec(guard_k)
+  cv_guard_k  <- .guard_k_spec(cv_guard_k, "cv_guard_k")
+  ensemble_min_share <- .ensemble_min_share_spec(ensemble_min_share)
+  guard_rows  <- NULL   # the predictions the plausibility guard sets aside
+  failed_fits <- NULL   # the refits that failed in the calibration windows (date, model, stage, message)
+  guard_record <- function(dates, flags, stage) {
+    d <- attr(flags, "detail")
+    if (is.null(d)) return(NULL)
+    data.frame(date = dates[d$row], .model_desc = model_names[d$col], .pred = d$.pred,
+               center = d$center, threshold = d$threshold, stage = stage, set_aside = d$set_aside,
+               stringsAsFactors = FALSE)
+  }
 
   metric_select <- nowcast_fit$metric
 
   data     <- nowcast_fit$data_nowcast
-  data_fit <- data %>% na.omit()
+  # The fitted sample is the one macroNowcast() fitted the selected model on
+  # (0.0.8.4). Until 0.0.8.3 it was recomputed here from the stored data,
+  # whose historical rows with two or more gaps had been filled by then, so
+  # the filled rows trained every per-model fit and refit and were
+  # calibration dates of the record.
+  data_fit <- if (is.data.frame(nowcast_fit$data_fit)) nowcast_fit$data_fit else data %>% na.omit()
 
   if(is.null(model_names)){
     model_names <- nowcast_fit$all_results$wflow_id
@@ -551,114 +840,102 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
       all_best_results
     )
 
-  ## Predictions for all models, changing depending on whether we have lagged values of y in the explanatory variables
-  if(nowcast_fit$lags_y > 0 & (nrow(data) - nrow(data_fit))>1){
+  # With lags_y > 0 and several nowcast rows, the lag cells of the later
+  # nowcast rows are filled model by model from the model's own predictions
+  # of the earlier ones (see .fill_target_lags()); every prediction of the
+  # nowcast rows below uses the model's filled data. One nowcast row, or
+  # lags_y = 0: `data` as is.
+  lags_y <- if (is.null(nowcast_fit$lags_y)) 0L else nowcast_fit$lags_y
+  data_by_model <- lapply(all_best_results, .fill_target_lags_model, data, target_variable, lags_y)
+  # The table covers the fitted sample and the nowcast rows (0.0.8.5; see
+  # .table_rows()). Until 0.0.8.4 it covered every row of the
+  # data: a historical row left out of the sample for two or more gaps, which
+  # the recipe cannot impute, made the forest refuse the row and the step
+  # abort, and made the DFM read the whole table as new rows.
+  data_by_model <- lapply(data_by_model, .table_rows, data_fit, target_variable)
+  data_tab <- .table_rows(data, data_fit, target_variable)
 
-    nowcast_calibration <- IMFNow::recursive_nowcast(mdltime_table = model_table_all, data_train = data_fit, data_test = data %>% dplyr::filter(is.na(!!sym(target_variable))), depvar = target_variable,
-                                                model_names, FORECAST_HORIZON = nrow(data) - nrow(data_fit), conf_level = conf_level, seed = nowcast_fit$seed)
-
-  } else {
-
-    # Calibrate and forecast each model individually with the same seed,
-    # so conformal_split uses the same RNG state as in macroNowcast
-    nowcast_calibration <- NULL
-    for(ll in 1:length(model_names)){
-      set.seed(nowcast_fit$seed)
+  # Calibrate and forecast each model individually with the same seed,
+  # so conformal_split uses the same RNG state as in macroNowcast. A model
+  # whose prediction over the table fails keeps its rows, NA, and is listed
+  # in "failed_fits" with stage "table" (0.0.8.5); the others are unaffected.
+  nowcast_calibration <- NULL
+  table_failed <- character(0)
+  for(ll in 1:length(model_names)){
+    set.seed(nowcast_fit$seed)
+    forecast_single <- tryCatch({
       calibration_single <- model_table_all[ll,] %>%
-          modeltime::modeltime_calibrate(new_data = data, quiet = FALSE)
-
-      forecast_single <- calibration_single %>%
-          modeltime::modeltime_forecast(new_data = data, actual_data = data_fit,
+          modeltime::modeltime_calibrate(new_data = data_by_model[[ll]], quiet = TRUE)
+      calibration_single %>%
+          modeltime::modeltime_forecast(new_data = data_by_model[[ll]], actual_data = data_fit,
                                         conf_interval = conf_level, conf_method = "conformal_split") %>%
             dplyr::filter(.key == "prediction")
+    }, error = function(e) {
+      failed_fits <<- rbind(failed_fits, data.frame(date = max(data_by_model[[ll]]$date),
+                                                    .model_desc = model_names[ll], stage = "table",
+                                                    message = conditionMessage(e), stringsAsFactors = FALSE))
+      table_failed <<- c(table_failed, model_names[ll])
+      tibble::tibble(.model_id = ll, .model_desc = model_names[ll], .key = "prediction",
+                     .index = data_by_model[[ll]]$date, .value = NA_real_,
+                     .conf_lo = NA_real_, .conf_hi = NA_real_)
+    })
 
-      forecast_single$.model_desc <- model_names[ll]
-      nowcast_calibration <- rbind(nowcast_calibration, forecast_single)
-    }
+    forecast_single$.model_desc <- model_names[ll]
+    nowcast_calibration <- rbind(nowcast_calibration, forecast_single)
+  }
+  if (length(table_failed) > 0L) {
+    warning("The prediction over the fitted sample and the nowcast rows failed for ",
+            paste(table_failed, collapse = ", "), " (first: '",
+            failed_fits$message[match(table_failed[1], failed_fits$.model_desc)],
+            "'); its rows of the table are NA and it has no nowcast. See the \"failed_fits\" attribute.",
+            call. = FALSE)
   }
 
+  # Refit consistency (0.0.8.4): the in-sample error of each
+  # fitted model over the fitted sample against its cross-validated error,
+  # in the units the models were fitted in. A model whose in-sample error
+  # exceeds `refit_check_k` times its cross-validated error, or whose fitted
+  # values are constant, is not the model the tuning validated (a Cubist
+  # fitted on rows with extrapolated predictors can come back at plus or
+  # minus a large constant on every date, many times its cross-validated
+  # RMSE). Reported in the attribute "refit_check"; the flagged
+  # models are warned about by macroNowcast().
+  refit_check <- .refit_check(nowcast_calibration, data_fit, target_variable, model_names,
+                              nowcast_fit$table_all_ranked, metric_select, k = refit_check_k)
+
   if(sum(grepl("_AR",model_names))>0){ tryCatch({
-      # Reprocess nowcasts predictions for the ARIMA/ARIMAX model.
-      # Extract exogenous regressors (all predictors except date and target).
+      # Rolling ARIMAX forecasts for the AR row of the table, labelled by the
+      # dates the windows predict (see .ar_rolling_table()); the regressors of
+      # the nowcast rows are taken from `data` as supplied.
+      ar_ll     <- match("normalized_AR", model_names)
+      data_ar   <- if (is.na(ar_ll)) data else data_by_model[[ar_ll]]
       xreg_cols <- setdiff(names(data_fit), c("date", target_variable))
-      xreg_fit  <- if (length(xreg_cols) > 0) as.matrix(data_fit[, xreg_cols]) else NULL
+      xreg_all  <- if (length(xreg_cols) > 0) as.matrix(data_ar[, xreg_cols, drop = FALSE]) else NULL
+      prediction_data <- .ar_rolling_table(data_ar, data_fit, target_variable,
+                                           xreg_all = xreg_all, conf_level = conf_level)
 
-      # Fit on full sample; fall back to no xreg if ARIMAX fails
-      refit_best_model <- tryCatch(
-        forecast::auto.arima(data_fit[,target_variable], xreg = xreg_fit,
-                             seasonal = FALSE, D = 0, ic = "bic"),
-        error = function(e) {
-          forecast::auto.arima(data_fit[,target_variable],
-                               seasonal = FALSE, D = 0, ic = "bic")
-        }
-      )
-      # Check if the fitted model actually used xreg
-      has_xreg_ar <- !is.null(xreg_fit) && !is.null(refit_best_model$xreg)
-      if (!has_xreg_ar) xreg_fit <- NULL
-
-      best_order_ar <- forecast::arimaorder(refit_best_model)
-
-      arima_forecast_fun <- function(x, xreg_train, xreg_new, h, level) {
-        # forecast::Arima() stores xreg in the object (see .ar_predict_impl)
-        fit <- forecast::Arima(x, order = best_order_ar, xreg = xreg_train, method = "CSS")
-        forecast::forecast(fit, h = h, level = level, xreg = xreg_new)
+      # Replace the AR rows of the table by date
+      ar_rows <- which(nowcast_calibration$.model_desc == "normalized_AR" &
+                       nowcast_calibration$.key == "prediction")
+      hit <- match(nowcast_calibration$.index[ar_rows], prediction_data$.index)
+      if (any(!is.na(hit))) {
+        nowcast_calibration[ar_rows[!is.na(hit)], c(".value", ".conf_lo", ".conf_hi")] <-
+          prediction_data[hit[!is.na(hit)], c(".value", ".conf_lo", ".conf_hi")]
       }
-
-      # Rolling forecasts with expanding window; skip windows that fail
-      rolling_forecast_ar <- sapply(seq(10,nrow(data_fit),1), function(u){
-        tryCatch({
-          rows <- max(1,(u - 24 + 1)):u
-          eval_y <- data_fit[rows, target_variable]
-          eval_xreg <- if (has_xreg_ar) xreg_fit[rows, , drop = FALSE] else NULL
-          h_val <- ifelse(u != nrow(data_fit), 1, nrow(data) - nrow(data_fit))
-          if (has_xreg_ar && h_val > 0) {
-            fcast_rows <- (u + 1):min(u + h_val, nrow(data))
-            xreg_all <- as.matrix(data[, xreg_cols])
-            xreg_new <- xreg_all[fcast_rows, , drop = FALSE]
-          } else {
-            xreg_new <- NULL
-          }
-          arima_forecast_fun(x = eval_y, xreg_train = eval_xreg,
-                             xreg_new = xreg_new, h = h_val, level = conf_level)
-        }, error = function(e) {
-          # Fall back to univariate ARIMA for this window
-          rows <- max(1,(u - 24 + 1)):u
-          eval_y <- data_fit[rows, target_variable]
-          h_val <- ifelse(u != nrow(data_fit), 1, nrow(data) - nrow(data_fit))
-          fit <- forecast::Arima(eval_y, order = best_order_ar, method = "CSS")
-          forecast::forecast(fit, h = h_val, level = conf_level)
-        })},
-        simplify = FALSE)
-
-      prediction_data <- data.frame(data$date[11:nrow(data)],
-                                    do.call(rbind,lapply(rolling_forecast_ar,function(x) cbind(x$mean,x$lower,x$upper))))
-      names(prediction_data) <- c(".index",".value",".conf_lo",".conf_hi")
-
-      # Replace in the main dataset
-      nowcast_calibration[nowcast_calibration$.model_desc == "normalized_AR" & nowcast_calibration$.key == "prediction" & nowcast_calibration$.index %in% prediction_data$.index,c(".value",".conf_lo",".conf_hi"),] <- prediction_data[,2:ncol(prediction_data)]
-      }, error = function(e) NULL) # Silently skip AR rolling forecast if it fails entirely
+      }, error = function(e) {
+        warning("The rolling ARIMAX forecasts of the table could not be computed: ",
+                conditionMessage(e), "; the AR row keeps the modeltime forecast.", call. = FALSE)
+        NULL
+      })
       }
 
   # Now create a model ensemble nowcast. Notice that weights are defined differently depending on the metric.
   ##  - If metric measures concordance (ccc, rsq), higher metric, better model, then models with higher values should get better results
   ##  - If metric measures accuracy (rmse, mae, etc...) lower metric, better model, then models with lower values should get better results
   if(isTRUE(weights)){
-      weighted_ensemble <- function(mean, metric) {
-          if(metric %in% c("ccc","rsq")){
-             mean <- ifelse(mean > 0, mean, 0)
-             s <- sum(mean)
-             weights_loss <- if (s > 0) mean / s else rep(1 / length(mean), length(mean))
-          } else {
-            inv_mean <- ifelse(mean > 0, 1 / mean, 0)
-            s <- sum(inv_mean)
-            weights_loss <- if (s > 0) inv_mean / s else rep(1 / length(mean), length(mean))
-          }
-          return(weights_loss)
-      }
-
       metric_weights <- nowcast_fit$table_all_ranked$data %>% dplyr::select(c(wflow_id,mean,std_err)) %>%
                               dplyr::filter(wflow_id %in% model_names) %>%
-                                  dplyr::mutate(weights = weighted_ensemble(mean, nowcast_fit$metric))
+                                  dplyr::mutate(weights = .ensemble_weights(mean, nowcast_fit$metric))
   } else {
 
     metric_weights <- nowcast_fit$table_all_ranked$data %>% dplyr::select(c(wflow_id,mean,std_err)) %>%
@@ -667,11 +944,48 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
 
   }
 
+  # The cross-validation guard (0.0.9.0): a model whose cross-validated loss
+  # exceeds cv_guard_k times the median of the suite is no member of the
+  # Ensemble anywhere below (its own rows, record and band are untouched);
+  # `.ensemble_rows()` renormalises the surviving weights. `cv_dropped_mw` is
+  # in the order of `metric_weights`, `cv_dropped` (below) in that of
+  # `model_names`.
+  cv_guard <- .cv_guard_table(metric_weights, nowcast_fit$metric, cv_guard_k, nowcast_fit$best_model_name)
+  cv_dropped_mw <- cv_guard$dropped
+  # The floor on the Ensemble's membership (0.0.9.1): at least two models and
+  # at least `ensemble_min_share` of the suite the cross-validation guard kept.
+  min_members <- .ensemble_min_members(sum(!cv_dropped_mw), ensemble_min_share)
+  if (any(cv_dropped_mw)) {
+    message("Cross-validation guard: ", paste0(cv_guard$wflow_id[cv_dropped_mw], " (",
+            format(round(cv_guard$ratio[cv_dropped_mw], 2), nsmall = 1), " times the median ",
+            nowcast_fit$metric, ")", collapse = ", "),
+            " left the Ensemble for this run (cv_guard_k = ", cv_guard_k, "); own rows and band kept.")
+  }
+
   tab_pred_wide <- nowcast_calibration %>% dplyr::select(c(.index,.model_desc,.value)) %>%
                           tidyr::pivot_wider(names_from = .model_desc, values_from = .value)
 
   order_vars <- sapply(metric_weights$wflow_id,function(x) which(x == colnames(tab_pred_wide)[-1]))
-  ensemble_prediction <- apply(t(kronecker(metric_weights$weights,array(1,c(1,nrow(tab_pred_wide))))) * tab_pred_wide[,order_vars+1],1,sum)
+  # The Ensemble of the prediction table (every date of `data`: in-sample
+  # fitted values and the nowcast rows), by the chosen combiner, after the
+  # plausibility guard has set aside the implausible predictions of a date
+  # (see .ensemble_rows() and .guard_flags()). With the guard off and the
+  # inverse-loss combiner this is the weighted sum of the models' predictions
+  # in the order of `metric_weights`, as it has always been.
+  pred_mat_now <- as.matrix(tab_pred_wide[, order_vars + 1])
+  guard_now    <- .guard_flags(pred_mat_now, guard_k, .target_range(data_fit[[target_variable]]))
+  if (!is.null(attr(guard_now, "detail"))) {
+    model_names_mw <- metric_weights$wflow_id
+    d <- attr(guard_now, "detail")
+    guard_rows <- rbind(guard_rows, data.frame(
+      date = tab_pred_wide$.index[d$row], .model_desc = model_names_mw[d$col], .pred = d$.pred,
+      center = d$center, threshold = d$threshold, stage = "table", set_aside = d$set_aside,
+      stringsAsFactors = FALSE))
+  }
+  ensemble_prediction <- .ensemble_rows(pred_mat_now, metric_weights$weights, ensemble,
+                                        guard_now | .cv_guard_matrix(cv_dropped_mw, nrow(pred_mat_now)),
+                                        min_members)
+  ensemble_prediction <- as.numeric(ensemble_prediction)
 
   # --- Nested ensemble conformal prediction intervals -------------------------
   # Two-level ensemble for uncertainty quantification:
@@ -683,6 +997,7 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
   n_obs_fit <- nrow(data_fit)
   w_idx     <- match(model_names, metric_weights$wflow_id)
   cal_wts   <- metric_weights$weights[w_idx]
+  cv_dropped <- cv_dropped_mw[w_idx]    # the models the cross-validation guard dropped, in model_names order
 
   # --- Pre-compute within-model config weights (top K per model) ---
   top_k <- as.integer(top_k)
@@ -844,7 +1159,24 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     # paying per-window serialization overhead.
     caller_rng_kind <- RNGkind()
     n_workers <- tryCatch(future::nbrOfWorkers(), error = function(e) 1L)
-    jk_windows <- if (isTRUE(n_workers > 1)) {
+
+    # The export to the workers against future.globals.maxSize (see
+    # R/export_size.R): when a finite limit would be exceeded, the windows
+    # run sequentially with a warning rather than fail at dispatch.
+    run_parallel <- isTRUE(n_workers > 1)
+    if (run_parallel) {
+      export_limit <- getOption("future.globals.maxSize", Inf)
+      export_size  <- .export_size(list(data_fit, model_names, model_configs, best_config_info))
+      if (!.export_within_limit(export_size, export_limit)) {
+        run_parallel <- FALSE
+        warning("The export to the parallel workers (", .format_bytes(export_size),
+                ": the fitted sample and the tuning metadata of the selected and top-K configurations) ",
+                "exceeds future.globals.maxSize (", .format_bytes(export_limit), "); the calibration windows ",
+                "run sequentially. Raise options(future.globals.maxSize = ) to run them on the ",
+                n_workers, " workers.", call. = FALSE)
+      }
+    }
+    jk_windows <- if (run_parallel) {
       future.apply::future_lapply(
         jk_idx, .jk_window_predictions,
         data_fit = data_fit, target_variable = target_variable,
@@ -867,21 +1199,54 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     jk_windows <- jk_windows[order(match(
       vapply(jk_windows, function(w) w$tt, numeric(1)), jk_idx))]
 
+    # The refits that failed, window by window (see .jk_window_predictions()).
+    failed_fits <- do.call(rbind, lapply(jk_windows, function(w) {
+      if (is.null(w$errors)) return(NULL)
+      cbind(date = rep(data_fit$date[w$tt], nrow(w$errors)), w$errors)
+    }))
+
     # Out-of-sample prediction record (one row per window) for the MCS loss
     # inputs: the same best-config predictions that feed the conformity scores.
     oos_best <- matrix(NA_real_, nrow = length(jk_idx), ncol = length(model_names))
+    oos_guard <- matrix(FALSE, nrow = length(jk_idx), ncol = length(model_names))
     oos_dates <- data_fit$date[jk_idx]
     oos_actual <- data_fit[[target_variable]][jk_idx]
+    # Calibration pool: the windows whose date the user kept (all of them by
+    # default). A window outside the pool still enters the out-of-sample
+    # record above; it contributes no conformity score below.
+    pool_keep <- .calib_pool_keep(oos_dates, calib_pool)
 
     for (win in jk_windows) {
       tt          <- win$tt
       jk_within   <- win$within
       jk_best     <- win$best
       jk_by_model <- win$by_model
-      jk_all      <- unlist(jk_by_model)
+      jk_all      <- unlist(jk_by_model[!cv_dropped])   # the Ensemble's pseudo-population: members only
 
       y_tt <- data_fit[[target_variable]][tt]
-      oos_best[match(tt, jk_idx), ] <- as.numeric(jk_best)
+
+      # Plausibility guard (off unless guard_k is set): a best-config
+      # prediction further than guard_k times the target's range over the
+      # training window from the median of this window's predictions is set
+      # aside: out of the record, of the Ensemble and of every score pool,
+      # its pseudo-population with it. Listed in the attribute "guarded".
+      g_tt <- .guard_flags(matrix(as.numeric(jk_best), nrow = 1), guard_k,
+                           .target_range(data_fit[[target_variable]][seq_len(tt - 1)]))
+      if (!is.null(attr(g_tt, "detail"))) {
+        guard_rows <- rbind(guard_rows, guard_record(data_fit$date[tt], g_tt, "calibration"))
+      }
+      if (any(g_tt)) {
+        jk_best[g_tt[1, ]] <- NA_real_
+        for (ll in which(g_tt[1, ])) jk_by_model[[ll]] <- NA_real_
+        jk_all <- unlist(jk_by_model[!cv_dropped])
+      }
+      jk_ens <- as.numeric(.ensemble_rows(matrix(as.numeric(jk_best), nrow = 1), cal_wts, ensemble,
+                                          g_tt | .cv_guard_matrix(cv_dropped, 1L), min_members))
+      ens_ok <- !is.na(jk_ens)
+
+      oos_best[match(tt, jk_idx), ]  <- as.numeric(jk_best)
+      oos_guard[match(tt, jk_idx), ] <- g_tt[1, ]
+      if (!pool_keep[match(tt, jk_idx)]) next
 
       # Per-model studentised (multiplicative) conformity scores
       if (individual_multiplicative) {
@@ -903,15 +1268,14 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
         }
       }
 
-      if (all(!is.na(jk_best))) {
-        jk_ens <- sum(jk_best * cal_wts)
+      if (ens_ok) {
         # Additive conformity score (kept for backward compatibility)
         conf_scores <- c(conf_scores, abs(y_tt - jk_ens))
       }
 
       # Asymmetric multiplicative scores from the pseudo-population
       jk_all_valid <- jk_all[!is.na(jk_all)]
-      if (length(jk_all_valid) >= 3 && all(!is.na(jk_best))) {
+      if (length(jk_all_valid) >= 3 && ens_ok) {
         alpha     <- 1 - conf_level
         center_tt <- stats::median(jk_all_valid)
         h_lower   <- max(center_tt - stats::quantile(jk_all_valid, alpha / 2), spread_floor)
@@ -943,7 +1307,10 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
 
     oos_predictions <- .oos_prediction_table(oos_dates, oos_best, oos_actual,
                                              model_names, cal_wts,
-                                             window_n = jk_idx - 1L)
+                                             window_n = jk_idx - 1L,
+                                             ensemble = ensemble,
+                                             guarded = oos_guard | .cv_guard_matrix(cv_dropped, nrow(oos_guard)),
+                                             min_members = min_members, suite = !cv_dropped)
 
   } else {
     # Split conformal.
@@ -986,7 +1353,12 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     # calculations below.
     cal_shared <- lapply(seq_along(model_names), function(ll) {
       tryCatch(.topk_predictions(ll, cal_train, cal_test),
-               error = function(e) NULL)
+               error = function(e) {
+                 failed_fits <<- rbind(failed_fits, data.frame(date = cal_test$date[1], .model_desc = model_names[ll],
+                                                               stage = "top-k refit (calibration block)",
+                                                               message = conditionMessage(e), stringsAsFactors = FALSE))
+                 NULL
+               })
     })
 
     # Within-model ensemble predictions. These do not feed
@@ -1008,13 +1380,33 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
       cal_best[, ll] <- tryCatch({
         b <- if (is.null(cal_shared[[ll]])) NULL else cal_shared[[ll]]$best
         if (is.null(b)) .best_config_predict(model_names[ll], cal_train, cal_test) else b
-      }, error = function(e) rep(NA_real_, n_cal))
+      }, error = function(e) {
+        failed_fits <<- rbind(failed_fits, data.frame(date = cal_test$date[1], .model_desc = model_names[ll],
+                                                      stage = "best-configuration refit (calibration block)",
+                                                      message = conditionMessage(e), stringsAsFactors = FALSE))
+        rep(NA_real_, n_cal)
+      })
     }
+
+    # Plausibility guard on the calibration block (see the jackknife path):
+    # flagged predictions leave the record, the Ensemble and the pools.
+    cal_guard <- .guard_flags(cal_best, guard_k, .target_range(cal_train[[target_variable]]))
+    if (!is.null(attr(cal_guard, "detail"))) {
+      guard_rows <- rbind(guard_rows, guard_record(cal_test$date, cal_guard, "calibration"))
+    }
+    if (any(cal_guard)) cal_best[cal_guard] <- NA_real_
 
     oos_predictions <- .oos_prediction_table(cal_test$date, cal_best,
                                              cal_test[[target_variable]],
                                              model_names, cal_wts,
-                                             window_n = rep(n_trn, n_cal))
+                                             window_n = rep(n_trn, n_cal),
+                                             ensemble = ensemble,
+                                             guarded = cal_guard | .cv_guard_matrix(cv_dropped, nrow(cal_guard)),
+                                             min_members = min_members, suite = !cv_dropped)
+    # Calibration pool: the calibration rows whose date the user kept (all of
+    # them by default); the others are in the record but score nothing.
+    oos_dates <- cal_test$date
+    pool_keep <- .calib_pool_keep(oos_dates, calib_pool)
 
     # Per-model config-level predictions at each calibration row.
     # Collected once and reused for both the cross-model pool (ensemble
@@ -1023,29 +1415,41 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     # (each configuration fitted once instead of once per calibration row);
     # all other engines keep the original single-row calls.
     cal_by_model <- lapply(seq_len(n_cal), function(rr) {
-      tryCatch({
-        lapply(seq_along(model_names), function(ll) {
-          shared_ll <- cal_shared[[ll]]
-          if (model_row_independent[ll] && !is.null(shared_ll)) {
-            if (!is.null(shared_ll$config_preds)) {
-              .topk_row_preds(shared_ll$config_preds, n_cal, rr)
+      lapply(seq_along(model_names), function(ll) {
+        tryCatch({
+            shared_ll <- cal_shared[[ll]]
+            if (model_row_independent[ll] && !is.null(shared_ll)) {
+              if (!is.null(shared_ll$config_preds)) {
+                .topk_row_preds(shared_ll$config_preds, n_cal, rr)
+              } else {
+                # No tunable configs: the single best-config block prediction
+                # is row-independent for these engines too.
+                shared_ll$raw[rr]
+              }
             } else {
-              # No tunable configs: the single best-config block prediction
-              # is row-independent for these engines too.
-              shared_ll$raw[rr]
+              .topk_predictions(ll, cal_train, cal_test[rr, , drop = FALSE])$raw
             }
-          } else {
-            .topk_predictions(ll, cal_train, cal_test[rr, , drop = FALSE])$raw
-          }
+        }, error = function(e) {
+          failed_fits <<- rbind(failed_fits, data.frame(date = cal_test$date[rr], .model_desc = model_names[ll],
+                                                        stage = "top-k refit (calibration row)",
+                                                        message = conditionMessage(e), stringsAsFactors = FALSE))
+          NULL
         })
-      }, error = function(e) vector("list", length(model_names)))
+      })
     })
-    cal_all_preds <- lapply(cal_by_model, unlist)
+    if (any(cal_guard)) {
+      for (rr in seq_len(n_cal)) for (ll in which(cal_guard[rr, ])) {
+        if (is.list(cal_by_model[[rr]]) && length(cal_by_model[[rr]]) >= ll) cal_by_model[[rr]][[ll]] <- NA_real_
+      }
+    }
+    cal_all_preds <- lapply(cal_by_model, function(l) unlist(l[!cv_dropped]))   # members only
 
     # Outer ensemble conformity scores (additive, for backward compatibility)
-    ok <- complete.cases(cal_best)
+    cal_ens_all <- as.numeric(.ensemble_rows(cal_best, cal_wts, ensemble,
+                                             cal_guard | .cv_guard_matrix(cv_dropped, nrow(cal_guard)), min_members))
+    ok <- !is.na(cal_ens_all) & pool_keep
     if (sum(ok) > 0) {
-      cal_ens     <- as.numeric(cal_best[ok, , drop = FALSE] %*% cal_wts)
+      cal_ens     <- cal_ens_all[ok]
       conf_scores <- abs(cal_test[[target_variable]][ok] - cal_ens)
     } else {
       conf_scores <- numeric(0)
@@ -1056,6 +1460,7 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     mult_scores_upper <- numeric(0)
     alpha <- 1 - conf_level
     for (rr in seq_len(n_cal)) {
+      if (!pool_keep[rr]) next
       preds_rr <- cal_all_preds[[rr]]
       preds_rr <- preds_rr[!is.na(preds_rr)]
       if (length(preds_rr) < 3) next
@@ -1078,7 +1483,7 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     # rows where model ll's own best-config prediction is finite. No top-K
     # fallback.
     model_conf_scores <- lapply(seq_along(model_names), function(ll) {
-      ok_ll <- !is.na(cal_best[, ll])
+      ok_ll <- !is.na(cal_best[, ll]) & pool_keep
       if (sum(ok_ll) >= 5) {
         abs(cal_test[[target_variable]][ok_ll] - cal_best[ok_ll, ll])
       } else {
@@ -1092,6 +1497,7 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
     if (individual_multiplicative) {
       alpha <- 1 - conf_level
       for (rr in seq_len(n_cal)) {
+        if (!pool_keep[rr]) next
         by_model_rr <- cal_by_model[[rr]]
         if (!is.list(by_model_rr) || length(by_model_rr) == 0) next
         y_rr <- cal_test[[target_variable]][rr]
@@ -1124,9 +1530,9 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
   # per model and pooled across models.
   new_by_model <- tryCatch({
     lapply(seq_along(model_names), function(ll)
-      .topk_predictions(ll, data_fit, data)$raw)
+      .topk_predictions(ll, data_fit, data_by_model[[ll]])$raw)
   }, error = function(e) vector("list", length(model_names)))
-  new_all_preds <- unlist(new_by_model)
+  new_all_preds <- unlist(new_by_model[!cv_dropped])   # the Ensemble's pseudo-population: members only
   new_all_valid <- new_all_preds[!is.na(new_all_preds)]
 
   # Pre-sort scores for efficient quantile lookup
@@ -1229,7 +1635,7 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
       ens_lower <- ensemble_prediction - conf_q
       ens_upper <- ensemble_prediction + conf_q
     } else {
-      ensemble_residuals <- data[[target_variable]] - ensemble_prediction
+      ensemble_residuals <- data_tab[[target_variable]] - ensemble_prediction
       ens_lower <- ensemble_prediction +
         quantile(ensemble_residuals, (1 - cl) / 2, na.rm = TRUE)
       ens_upper <- ensemble_prediction +
@@ -1287,6 +1693,28 @@ extract_all_results <- function(nowcast_fit, model_names = NULL, conf_level = 0.
   }
 
   attr(nowcast_calibration, "oos_predictions") <- oos_predictions
+  attr(nowcast_calibration, "calibration_pool") <- data.frame(date = oos_dates, in_pool = pool_keep)
+  if (is.null(guard_rows)) {
+    guard_rows <- data.frame(date = as.Date(character(0)), .model_desc = character(0), .pred = numeric(0),
+                             center = numeric(0), threshold = numeric(0), stage = character(0),
+                             set_aside = logical(0), stringsAsFactors = FALSE)
+  }
+  rownames(guard_rows) <- NULL
+  attr(nowcast_calibration, "refit_check") <- refit_check
+  # The full-sample fits behind the table, for the Shapley decompositions of
+  # the top-ranked models in macroNowcast() (0.0.9.8), which asks for them
+  # with `keep_fits = TRUE` and strips the attribute before storing the
+  # table. Not attached otherwise (0.0.9.9): the fits carry their timings,
+  # so two otherwise identical tables would not compare equal.
+  if (isTRUE(keep_fits))
+    attr(nowcast_calibration, "model_fits") <- stats::setNames(all_best_results, model_names)
+  attr(nowcast_calibration, "guarded") <- guard_rows
+  attr(nowcast_calibration, "cv_guard") <- cv_guard
+  attr(nowcast_calibration, "ensemble_members") <- attr(oos_predictions, "members_missing")
+  attr(nowcast_calibration, "failed_fits") <- if (is.null(failed_fits)) {
+    data.frame(date = as.Date(character(0)), .model_desc = character(0), stage = character(0),
+               message = character(0), stringsAsFactors = FALSE)
+  } else failed_fits
 
   return(nowcast_calibration)
 

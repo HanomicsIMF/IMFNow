@@ -147,6 +147,54 @@ test_that("multisession jackknife output equals sequential output", {
 })
 
 # =============================================================================
+# Export-size check (0.0.8.3): an export
+# above a finite future.globals.maxSize runs the windows sequentially with
+# a warning instead of failing at dispatch.
+# =============================================================================
+
+test_that(".export_within_limit() and .export_size() behave", {
+  expect_true(IMFNow:::.export_within_limit(10, Inf))
+  expect_true(IMFNow:::.export_within_limit(10, NULL))
+  expect_true(IMFNow:::.export_within_limit(NA_real_, 5))
+  expect_true(IMFNow:::.export_within_limit(5, 5))
+  expect_false(IMFNow:::.export_within_limit(6, 5))
+  expect_gt(IMFNow:::.export_size(list(1:1000, "a")), 4000)
+  expect_equal(IMFNow:::.format_bytes(3 * 1024^2), "3.0 MB")
+  expect_equal(IMFNow:::.format_bytes(Inf), "Inf")
+})
+
+test_that("an export above future.globals.maxSize runs the windows sequentially, with a warning, same result", {
+  skip_on_cran()
+  skip_if_no_multisession()
+  skip_if_no_mocking()
+  fit     <- get_parallel_fit()
+  res_seq <- get_serial_result()
+
+  old_plan <- future::plan()
+  on.exit(future::plan(old_plan), add = TRUE)
+  started <- tryCatch({
+    future::plan(future::multisession, workers = 2)
+    TRUE
+  }, error = function(e) FALSE)
+  skip_if_not(started, "multisession workers could not be launched")
+
+  old_opt <- options(future.globals.maxSize = 1024)
+  on.exit(options(old_opt), add = TRUE)
+  # the parallel path must not be entered
+  testthat::local_mocked_bindings(
+    future_lapply = function(...) stop("parallel path dispatched above the export limit"),
+    .package = "future.apply"
+  )
+  warns <- character(0)
+  res <- withCallingHandlers(
+    extract_all_results(fit),
+    warning = function(w) { warns <<- c(warns, conditionMessage(w)); invokeRestart("muffleWarning") })
+  expect_true(any(grepl("exceeds future.globals.maxSize", warns)))
+  expect_true(any(grepl("run sequentially", warns)))
+  expect_equal(res, res_seq, tolerance = 1e-10)
+})
+
+# =============================================================================
 # Test C: results are restored to chronological window order even when the
 # mapping mechanism returns windows out of order
 # =============================================================================

@@ -28,7 +28,7 @@ This vignette explains how to interpret the outputs of `macroNowcast()` and `out
 | `nowcast` | data.frame | Point predictions with `.pred`, `.pred_lower`, `.pred_upper` at the user-specified `conf_level` |
 | `nowcast_unadj` | data.frame | Unadjusted best-model intervals (before ensemble conformal adjustment) |
 | `nowcast_all_models` | data.frame | Predictions and intervals from all models at multiple confidence levels (80%, 90%, 95%, 99%), with a `conf_level` column. Historical `.pred` values are in-sample fitted values of the full-sample models |
-| `nowcast_oos` | data.frame | Out-of-sample predictions of every model and the Ensemble at each conformal calibration date (`date`, `.model_desc`, `.pred_oos`, `actual`, `window_n`); the loss inputs of the Model Confidence Set |
+| `nowcast_oos` | data.frame | Out-of-sample predictions of every model and the Ensemble at each conformal calibration date (`date`, `.model_desc`, `.pred_oos`, `actual`, `window_n`, `n_members`, the Ensemble's members at the date on its rows); the loss inputs of the Model Confidence Set |
 | `differencing` | data.frame | Which series were first-differenced and under which rule |
 | `best_model_name` | character | Name of the winning model (e.g., `"normalized_BART"`) |
 | `best_model_tuning_params` | tibble | Selected hyperparameters for the best model |
@@ -46,6 +46,7 @@ This vignette explains how to interpret the outputs of `macroNowcast()` and `out
 | `metric` | character | The metric used for model selection |
 | `seed` | integer | Random seed used |
 | `shap` | list | SHAP contributions for the best model |
+| `shap_top` | list | SHAP contributions of the top `shap_models` models by rank, the best model's first |
 
 # Prediction Plot
 
@@ -64,8 +65,10 @@ diag$prediction_plot
 The prediction plot shows:
 
 - **Solid line**: Actual observed values of the target variable
-- **Coloured line / point**: Nowcasted (predicted) value for the latest period(s)
-- **Dashed lines**: Conformal prediction interval at the user-specified confidence level
+- **Dashed line / point**: the best model's prediction over the history and the nowcast at the nowcast date(s), marked by a point
+- **Shaded band**: Conformal prediction interval at the user-specified confidence level; the caption states the headline nowcast with its interval
+
+Pass `country_name = "..."` to label a panel that is not a country, or give any label in `country_iso3`: a code the `countrycode` catalogue does not know is used as given.
 
 # Model Comparison (Loss Plot)
 
@@ -73,7 +76,11 @@ The prediction plot shows:
 diag$loss_plot
 ```
 
-The loss plot ranks all candidate models by their mean cross-validation metric (named on the axis and in the caption, together with whether lower or higher is better). Each bar shows the mean and the one-standard-error band across bootstrap replications.
+The loss plot ranks all candidate models by their mean cross-validation metric (named on the axis and in the subtitle, together with whether lower or higher is better). Each model shows the mean and the one-standard-error range across bootstrap replications, with the metric's value printed next to it; the best model is first and highlighted. Since 0.0.9.9 the axis is, by default, the ratio of each model's loss to the selected model's on a log scale (the selected model at 1), so that one model with a loss far above the rest, which happens in the panel runs, does not flatten the differences between the others; `loss_scale = "metric"` restores the metric's own scale, which a concordance metric (`ccc`, `rsq`) always uses.
+
+```{r loss-plot-options, eval = FALSE}
+diag <- outputNowcast(nowcast_fit, country_iso3 = "UGA", loss_scale = "metric")
+```
 
 # Ensemble Forecast
 
@@ -115,11 +122,40 @@ The SHAP (SHapley Additive exPlanations) decomposition shows each predictor's co
 - **Positive values**: Variables pushing the nowcast above the historical mean
 - **Negative values**: Variables pushing the nowcast below the historical mean
 - **Efficiency property**: The contributions sum exactly to the deviation of the nowcast from the mean
+- **Differenced target**: the back-transformation adds last quarter's level to the nowcast; that term appears in `norm_shapley` as the row `"Lagged GDP"` and is stated in the plot's caption with its value rather than drawn as a bar, because it is not a predictor and is often half of the total
+
+The chart draws the `shap_top_k` largest contributions in absolute value (default 10) and sums the rest into one "Other (n predictors)" bar, drawn last in grey; `norm_shapley` always holds every predictor. Predictor names are shown with underscores replaced by spaces; `labels` gives display names for the ones worth naming (`labels = c(ind_prod = "Industrial production")`). When the selected model kept no predictor (a sparse Elastic Net or PLS, see the sparsity section of `?macroNowcast`), the caption says that no predictor contributes.
+
+The saved figures take `plot_size` (width and height in inches, default 10 by 6, all four charts at 300 dpi) and `base_size` (the base font size of `theme_IMF()`, default 11; 14 or more for a slide); subtitles and captions wrap to the figure's width.
+
+```{r shapley-options, eval = FALSE}
+diag <- outputNowcast(nowcast_fit, country_iso3 = "UGA",
+                      labels = c(ind_prod = "Industrial production", cpi_core = "Core CPI"),
+                      shap_top_k = 8, plot_size = c(8, 5), base_size = 14)
+```
 
 The normalized SHAP values are also available as a data frame:
 
 ```{r shapley-table, eval = FALSE}
 diag$norm_shapley
+```
+
+## The top-ranked models side by side
+
+Since the selection is usually a near-tie (see below), the question "which predictors carry the nowcast" has as many answers as there are near-tied models. `macroNowcast()` therefore decomposes the nowcast of the top `shap_models` models by cross-validated rank (default 3; `1` is the behaviour of versions before 0.0.9.9): `nowcast_fit$shap_top` holds one decomposition per model, the selected model's first and identical to `nowcast_fit$shap`, each made with the same estimator, seed and `shap_B` on the model's full-sample fit (the table's fit; refitted when the intervals were not computed). `outputNowcast()` lays them out in `norm_shapley_top` (one row per model and predictor, exported as `shapley_top_models.csv`) and draws `shapley_top_plot` (saved as `shapley_top_models_<label>.png`): one colour per model, the `shap_top_k` predictors with the largest contribution in any model drawn and the rest summed per model into an "Other" bar, each model's nowcast and intercept in the caption. Read it for agreement: predictors that carry the nowcast in every near-tied model are the story; a predictor that one model alone leans on is that model's choice, not the data's. A model whose decomposition fails is left out with a warning and a row in `nowcast_fit$diagnostics$shap_models`.
+
+```{r shapley-top, eval = FALSE}
+diag$shapley_top_plot
+diag$norm_shapley_top
+nowcast_fit$diagnostics$shap_models
+```
+
+# Sensitivity to a missing predictor
+
+`nowcast_sensitivity()` asks how much the best-model nowcast moves when one predictor is missing in the nowcast quarter, predictor by predictor and without refitting: each predictor of the nowcast row is set to `NA` in turn and the fitted workflow re-predicts the row, once with the recipe's linear imputation (the `"impute_linear"` default) and once with the previous quarter's value carried forward (`"forward_fill"`; a zero first difference for a series the pipeline differenced). The shifts are sensitivities to the missing-data rule, not information values; they tell a forecaster which releases are worth waiting for.
+
+```{r sensitivity, eval = FALSE}
+nowcast_sensitivity(nowcast_fit)
 ```
 
 # Model Confidence Sets
@@ -176,7 +212,7 @@ With a spec, `difference` left at its default replays the differencing decisions
 
 ## Is the stored tuning still valid?
 
-A tuning belongs to a target, a predictor set and a model list. Before the refresh, `macroNowcast()` compares the spec with the data it is given and with `models_list` when one is passed: a different target, a predictor missing or added, or another model list stops the refresh with a condition of class `imfnow_tuning_incompatible`, whose `checks` field holds the table of checks and whose `reasons` field names the offending items, so an automated run can skip the country and mark it for re-tuning instead of refreshing a tuning that was not made for the data. A different sample start, fewer observed target quarters than the tuning data, a tuning older than eight quarters, other tidymodels package versions, or reordered columns only warn. The same table is available directly:
+A tuning belongs to a target, a predictor set and a model list. Before the refresh, `macroNowcast()` compares the spec with the data it is given and with `models_list` when one is passed: a different target, a predictor missing or added, or another model list stops the refresh with a condition of class `imfnow_tuning_incompatible`, whose `checks` field holds the table of checks and whose `reasons` field names the offending items, so an automated run can skip the country and mark it for re-tuning instead of refreshing a tuning that was not made for the data. A different sample start, fewer observed target quarters than the tuning data, a tuning older than eight quarters, other versions of the tidymodels packages or of the model engines (`dfms`, `forecast`, `glmnet` and the rest, stamped on the spec since 0.0.9.9), or reordered columns only warn. The same table is available directly:
 
 ```{r check, eval = FALSE}
 check_tuning(spec, updated_data, models_list = .default_models)
@@ -185,6 +221,23 @@ check_tuning(spec, updated_data, models_list = .default_models)
 #> 2          target      ok  `gdp` present
 #> 3      predictors    fail  missing from the data: wui
 #> ...
+```
+
+## The headline
+
+Since 0.0.9.9 the headline nowcast that `outputNowcast()` reports is, by default, the AR-anchored Ensemble: `out$headline` has one row per nowcast date with the series, its value and band at the confidence level, and for the anchored series the AR weight and the number of out-of-sample errors its band is calibrated on; the same line is printed as a message and exported as `nowcast_headline.csv`. The chain `headline = c("anchored_ensemble", "ensemble", "best")` is tried in order and the first series with a finite nowcast is the headline, so `headline = "best"` names the selected model, the headline of every earlier version. The prediction chart, `nowcast_results` and `nowcast_best_model.csv` remain the selected model's. A second chart, `out$headline_plot` (`figs/headline_<label>.png`), shows the out-of-sample record of the anchored Ensemble and of the selected model in levels from `start_date`, each with the band at the confidence level calibrated on its own out-of-sample errors, and the nowcast points at the end: every value on it was predicted from data before its date, which is the basis on which the headline was chosen. The table behind it is `out$headline_record` (`nowcast_headline_record.csv`).
+
+```{r headline, eval = FALSE}
+out$headline
+out$headline_plot
+```
+
+## The selected model and its near-ties
+
+The selected model (`nowcast_fit$best_model_name`) is the one with the best mean cross-validated loss, and its margin is usually within the noise of the cross-validation: the second-ranked model is often within one standard error of the first, and the selected model is often not the best of its suite out of sample. Breaking the ties with the out-of-sample record, evaluated leave-future-out, did no better than the plain rank, so the selection is unchanged and the fit reports the ties instead: `nowcast_fit$diagnostics$near_ties` lists the suite in the order of the metric with each model's gap to the selected one in standard errors and `tied` for a gap of at most one, and a message at the fit names the tied models. When it appears, read the selected model's nowcast and SHAP decomposition as those of one of several models the cross-validation could not separate; the headline, the anchored Ensemble, does not depend on the selection.
+
+```{r near-ties, eval = FALSE}
+nowcast_fit$diagnostics$near_ties
 ```
 
 ## Reading the benchmarks

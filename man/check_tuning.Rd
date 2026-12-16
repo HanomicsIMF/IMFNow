@@ -49,12 +49,17 @@ on a hard failure with a condition of class \code{imfnow_tuning_incompatible}
 \details{
 Hard checks (\code{status = "fail"}): format version readable; target present
 in the data; predictor set identical (missing and extra names are
-listed); model list identical to \code{models_list} when one is given.
+listed); every model of \code{models_list}, when one is given, has a tuned
+configuration in the spec (a subset of the tuned models is fine: the
+refresh then uses the requested models only).
 Soft checks (\code{status = "warn"}): the data start at a different date than
 the tuning data or hold fewer observed-target rows; the last observed
 target is more than \code{max_age_quarters} quarters after the end of the
-tuning sample (the tuning is stale); the installed tidymodels packages
-differ from those that produced the spec; the predictor columns come in a
+tuning sample (the tuning is stale); the installed tidymodels or model
+engine packages differ from those that produced the spec (the engines are
+stamped since 0.0.9.9: a \code{dfms} 0.3.0 against 1.0.0 difference can move
+the DFM's record between two installations; a spec written by an earlier
+version carries the tidymodels packages only); the predictor columns come in a
 different order (harmless, reported for information). Checks whose
 reference the spec does not carry (a spec built from a bare workflow set
 has no sample window) are reported as \code{"skipped"}.

@@ -8,7 +8,8 @@ impute_predictors_linear(
   data,
   predictor_vars = NULL,
   training_rows = NULL,
-  quiet = FALSE
+  quiet = FALSE,
+  bounds = FALSE
 )
 }
 \arguments{
@@ -22,11 +23,22 @@ treated as a predictor.}
 
 \item{training_rows}{Optional integer vector of row indices in \code{data} to use
 for fitting the linear imputation models. Defaults to all rows; for
-operational pipelines that want to fit imputation only on
+pipelines that want to fit imputation only on
 complete-case training data, pass the relevant row indices.}
 
 \item{quiet}{Logical. \code{TRUE} suppresses the warning that names the cells
 filled by the fallback (they are still recorded in the attribute).}
+
+\item{bounds}{Logical. \code{TRUE} keeps every regressed value inside the range
+of its column over \code{training_rows}: a value outside it is set to
+the nearer end, and the cell is recorded in the attribute
+\code{"imputation_bounded"} (\code{row}, \code{date} when the data have a \code{date}
+column, \code{column}, \code{value} as regressed, \code{bounded} as kept). Default
+\code{FALSE} (the regression as it is). \code{\link[=macroNowcast]{macroNowcast()}} uses \code{TRUE}: a
+regression on the other predictors extrapolates when the row is
+far from the training rows (a tourism series regressed on the other
+predictors in a pandemic quarter can come back at tens of
+thousands of percent).}
 }
 \value{
 The input data frame with missing values in \code{predictor_vars}
@@ -53,9 +65,12 @@ filled that way.
 \details{
 \code{\link[=macroNowcast]{macroNowcast()}} uses this helper for the exogenous-regressor matrix of the
 ARIMA route (which goes to \code{\link[forecast:auto.arima]{forecast::auto.arima()}} rather than through a
-recipe) and, under \code{na_handling = "impute_linear"}, to fill the rows with
-two or more missing predictors before the recipes see them; rows with one
-gap keep the recipe's own imputation.
+recipe) and, under \code{na_handling = "impute_linear"}, to fill the nowcast
+rows with two or more missing predictors before the recipes see them,
+with \code{bounds = TRUE}; rows with one gap keep the recipe's own imputation.
+Since 0.0.9.9 a historical row (observed target) with missing predictors
+is never filled: it stays out of the fitted sample and of the
+out-of-sample record, as a row with one gap always did.
 
 This function replaces an earlier helper, \code{diagnose_missingness()}, which
 produced a column-wise missingness summary and an optional heatmap but did

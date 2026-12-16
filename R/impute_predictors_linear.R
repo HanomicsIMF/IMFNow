@@ -14,9 +14,12 @@
 #'
 #' [macroNowcast()] uses this helper for the exogenous-regressor matrix of the
 #' ARIMA route (which goes to [forecast::auto.arima()] rather than through a
-#' recipe) and, under `na_handling = "impute_linear"`, to fill the rows with
-#' two or more missing predictors before the recipes see them; rows with one
-#' gap keep the recipe's own imputation.
+#' recipe) and, under `na_handling = "impute_linear"`, to fill the nowcast
+#' rows with two or more missing predictors before the recipes see them,
+#' with `bounds = TRUE`; rows with one gap keep the recipe's own imputation.
+#' Since 0.0.9.9 a historical row (observed target) with missing predictors
+#' is never filled: it stays out of the fitted sample and of the
+#' out-of-sample record, as a row with one gap always did.
 #'
 #' This function replaces an earlier helper, `diagnose_missingness()`, which
 #' produced a column-wise missingness summary and an optional heatmap but did
@@ -30,10 +33,20 @@
 #'        treated as a predictor.
 #' @param training_rows Optional integer vector of row indices in `data` to use
 #'        for fitting the linear imputation models. Defaults to all rows; for
-#'        operational pipelines that want to fit imputation only on
+#'        pipelines that want to fit imputation only on
 #'        complete-case training data, pass the relevant row indices.
 #' @param quiet Logical. `TRUE` suppresses the warning that names the cells
 #'        filled by the fallback (they are still recorded in the attribute).
+#' @param bounds Logical. `TRUE` keeps every regressed value inside the range
+#'        of its column over `training_rows`: a value outside it is set to
+#'        the nearer end, and the cell is recorded in the attribute
+#'        `"imputation_bounded"` (`row`, `date` when the data have a `date`
+#'        column, `column`, `value` as regressed, `bounded` as kept). Default
+#'        `FALSE` (the regression as it is). [macroNowcast()] uses `TRUE`: a
+#'        regression on the other predictors extrapolates when the row is
+#'        far from the training rows (a tourism series regressed on the other
+#'        predictors in a pandemic quarter can come back at tens of
+#'        thousands of percent).
 #'
 #' @return The input data frame with missing values in `predictor_vars`
 #'         filled in. Non-predictor columns are returned unchanged. The
@@ -68,7 +81,8 @@
 #'
 #' @export
 impute_predictors_linear <- function(data, predictor_vars = NULL,
-                                     training_rows = NULL, quiet = FALSE) {
+                                     training_rows = NULL, quiet = FALSE,
+                                     bounds = FALSE) {
 
   if (!is.data.frame(data)) {
     stop("`data` must be a data frame.")
@@ -97,6 +111,8 @@ impute_predictors_linear <- function(data, predictor_vars = NULL,
   fallback <- list()
 
   training_mean <- function(col) mean(orig[[col]][training_rows], na.rm = TRUE)
+  training_range <- function(col) suppressWarnings(range(orig[[col]][training_rows], na.rm = TRUE))
+  bounded <- list()
 
   # lm(col ~ obs) on the training rows complete in c(col, obs); FALSE when
   # it cannot be fitted. Cached by gap pattern.
@@ -126,6 +142,17 @@ impute_predictors_linear <- function(data, predictor_vars = NULL,
             error = function(e) NA_real_)
         }
       }
+      if (isTRUE(bounds) && is.finite(value)) {
+        rng <- training_range(col)
+        if (all(is.finite(rng)) && (value < rng[1] || value > rng[2])) {
+          clipped <- min(max(value, rng[1]), rng[2])
+          bounded[[length(bounded) + 1L]] <- data.frame(
+            row = i,
+            date = if ("date" %in% names(orig)) orig$date[i] else NA,
+            column = col, value = value, bounded = clipped, stringsAsFactors = FALSE)
+          value <- clipped
+        }
+      }
       if (!is.finite(value)) {
         prev <- orig[[col]][seq_len(i - 1L)]
         prev <- prev[!is.na(prev)]
@@ -138,6 +165,13 @@ impute_predictors_linear <- function(data, predictor_vars = NULL,
       }
       data[[col]][i] <- value
     }
+  }
+
+  if (length(bounded) > 0L) {
+    bd <- do.call(rbind, bounded)
+    if (!"date" %in% names(orig)) bd$date <- NULL
+    rownames(bd) <- NULL
+    attr(data, "imputation_bounded") <- bd
   }
 
   if (length(fallback) > 0L) {

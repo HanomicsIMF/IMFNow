@@ -24,15 +24,24 @@ macroNowcast(
   compute_intervals = TRUE,
   compute_shap = TRUE,
   shap_B = 100L,
+  shap_models = 3L,
   difference = "auto",
   na_handling = c("impute_linear", "drop_row", "forward_fill", "drop_predictor",
-    "require_complete")
+    "require_complete"),
+  calib_exclude = NULL,
+  calib_start = NULL,
+  ensemble = c("inverse_loss", "median"),
+  guard_k = 3,
+  cv_guard_k = 3,
+  ensemble_min_share = 0.5
 )
 }
 \arguments{
 \item{formula}{A formula specifying the model structure (e.g., \code{gdp ~ .}).}
 
-\item{data}{A data frame containing the data. In the last row of the data the dependent variable should be missing for nowcast evaluation.}
+\item{data}{A data frame containing the data. In the last row of the data the dependent variable should be missing for nowcast evaluation.
+The models are fitted on the complete rows; see the section on sample
+size for how many quarters the workflow needs.}
 
 \item{lags_y}{An integer specifying the number of lags of the dependent variable to include as predictors. Default is 0.}
 
@@ -67,7 +76,8 @@ fit. The two give the same refresh; the spec is kilobytes where the
 workflow set is hundreds of megabytes. With a spec, \code{difference} left at
 its default replays the spec's stored differencing decisions. Before the
 refresh, \code{\link[=check_tuning]{check_tuning()}} compares the tuning with \code{data} (and with
-\code{models_list} when one is passed): a different target, predictor set or
+\code{models_list} when one is passed; a subset of the tuned models is
+accepted and only those are refreshed): a different target, predictor set or
 model list stops with a condition of class \code{imfnow_tuning_incompatible};
 a different sample window, a stale tuning or other package versions
 warn. Default is NULL.}
@@ -108,6 +118,18 @@ re-estimations at linear cost in the SHAP step; results are
 bit-reproducible for the run \code{seed} at any \code{shap_B}.
 Defaults to \code{100L}.}
 
+\item{shap_models}{Integer. The number of top-ranked models whose nowcast
+is decomposed (default \code{3L}; \code{1L} decomposes the selected
+model only, the behaviour before 0.0.9.9). The selected model's
+decomposition is \code{shap}; the decompositions of the top
+\code{shap_models} models by cross-validated rank, the selected
+model's first, are \code{shap_top}, one per model in the same layout.
+Each further model costs one full-sample fit (reused from the interval
+step when it ran) and \code{shap_B} permutations; a model whose
+decomposition fails is left out of \code{shap_top} with a warning and
+a row in \code{diagnostics$shap_models}. See the section "Shapley
+decompositions".}
+
 \item{difference}{Controls the automatic stationarity treatment. \code{"auto"}
 (default) tests the target and every predictor with the KPSS test
 embedded in \code{\link[forecast:auto.arima]{forecast::auto.arima()}} and first-differences a series when
@@ -131,11 +153,19 @@ recipes (for every non-ARIMAX engine) and via
 \code{\link{impute_predictors_linear}} applied to the xreg matrix (for
 the ARIMAX route). This preserves prediction rows whose target is
 missing AND whose predictors are partially missing
-(publication-lag ragged edges). A row with two or more missing
-predictors, which the recipe step cannot impute (it regresses each
-predictor on all the others), is filled before the recipes by
-\code{\link{impute_predictors_linear}}: each gap from the predictors
-observed in that row, forward fill as the fallback (warning).}
+(publication-lag ragged edges). A nowcast row with two or more
+missing predictors, which the recipe step cannot impute (it
+regresses each predictor on all the others), is filled before the
+recipes by \code{\link{impute_predictors_linear}}: each gap from the
+predictors observed in that row, kept within the predictor's range
+over the fitted sample, forward fill as the fallback (warning); a
+warning when more than half of a nowcast row's predictors are
+missing. A historical row (observed target) with a missing
+predictor is never filled: it is left out of the fitted sample and
+of the out-of-sample record, and a message names such rows. (Before
+0.0.9.9 historical rows could be filled as well,
+and the filled rows entered the per-model fits and the record of
+\code{\link{extract_all_results}}; see \code{NEWS}.)}
 \item{\code{"drop_row"}}{Historical behaviour: any row with at least
 one missing predictor is dropped, including any prediction rows that
 would otherwise have been nowcasted. A warning names the dropped
@@ -149,39 +179,151 @@ columns.}
 \item{\code{"require_complete"}}{The function errors if any predictor
 has a missing value in any row.}
 }}
+
+\item{calib_exclude, calib_start}{The calibration pool of the conformal
+intervals, passed to \code{\link[=extract_all_results]{extract_all_results()}} (see its section
+"Calibration pool"): \code{calib_exclude}, a range \code{c(first, last)}
+of dates whose out-of-sample errors are dropped from the pool every band
+is calibrated on (for example \code{c("2020-01-01", "2021-12-31")}, the
+pandemic quarters); \code{calib_start}, a date before which they are
+dropped. The two combine; \code{NULL} (the default for both) keeps every
+date. The restriction applies to the per-model bands, the Ensemble's and
+the AR-anchored nowcast's; it changes no point prediction, no
+out-of-sample record and not the weights of the anchored nowcast.}
+
+\item{ensemble}{The combiner of the Ensemble, passed to
+\code{\link[=extract_all_results]{extract_all_results()}} (see its section "Combiner and plausibility
+guard"): \code{"inverse_loss"} (default), the mean of the models'
+predictions weighted by the inverse of their cross-validated loss, or
+\code{"median"}, their median, everywhere the Ensemble is formed (the
+prediction table, the out-of-sample record, the conformity scores, and
+through the record the AR-anchored nowcast).}
+
+\item{guard_k}{The per-date plausibility guard, passed to
+\code{\link[=extract_all_results]{extract_all_results()}}: a positive number (default 3) or
+\code{NULL} for no guard. At each date a model's prediction further than
+\code{guard_k} times the target's range over the training window from
+the median of the models' predictions is set aside: \code{NA} in the
+out-of-sample record, out of the Ensemble and of every score pool. The
+predictions set aside are listed in \code{$guard$removed}.}
+
+\item{cv_guard_k}{The cross-validation guard, passed to
+\code{\link[=extract_all_results]{extract_all_results()}}: a positive number (default 3) or \code{NULL} for
+no guard. A model whose cross-validated loss exceeds \code{cv_guard_k}
+times the median of the suite leaves the Ensemble for the run (its own
+rows, record and band are kept); the table of the ratios is
+\code{$diagnostics$cv_guard}, the dropped models are named in a message.}
+
+\item{ensemble_min_share}{The floor on the Ensemble's membership, passed to
+\code{\link[=extract_all_results]{extract_all_results()}}: the Ensemble exists at a date when at least
+this share of the suite, and at least two models, predicted there, and
+is their combination (default 0.5; \code{NULL} requires every member,
+the rule before 0.0.9.9). The dates where a member was missing are
+listed in \code{$diagnostics$ensemble_members}.}
 }
 \value{
 A list containing:
 \itemize{
-\item \code{nowcast}: Predictions from the final fitted model.
+\item \code{nowcast}: Predictions from the final fitted model, with its interval, over
+the fitted sample and the nowcast rows (a historical row left out of the
+fitted sample for a missing predictor has no row here, nor in the
+per-model table).
 \item \code{table_all_ranked}: A table of all ranked models based on the selected metric.
 \item \code{best_model_name}: The name of the best performing model.
 \item \code{best_model_tuning_params}: The tuning parameters of the best model.
 \item \code{final_fit}: The final fitted model using all data.
 \item \code{shap}: SHAP values for the final model.
+\item \code{shap_top}: A named list of the Shapley decompositions of the top
+\code{shap_models} models by cross-validated rank (the selected model's,
+identical to \code{shap}, first), each in the layout of \code{shap}; \code{NULL} with
+\code{compute_shap = FALSE}. See the section "Shapley decompositions".
 \item \code{nowcast_all_models}: Per-model and Ensemble predictions with intervals at
 every confidence level (see \code{\link[=extract_all_results]{extract_all_results()}}); \code{NULL} when
 \code{compute_intervals = FALSE} or the interval step failed.
 \item \code{nowcast_oos}: Out-of-sample predictions of every model and the Ensemble
 at each conformal calibration date (columns \code{date}, \code{.model_desc},
-\code{.pred_oos}, \code{actual}, \code{window_n}), produced by refitting each model on
+\code{.pred_oos}, \code{actual}, \code{window_n}, and \code{n_members}, the Ensemble's
+members at the date on its rows), produced by refitting each model on
 data strictly before the date. This is the loss input that
 \code{\link[=outputNowcast]{outputNowcast()}} uses for the Model Confidence Set. \code{NULL} when
 intervals were not computed. In first differences when the target was
-differenced.
+differenced; \code{.pred_level} and \code{actual_level} give the same record in
+levels of the target (the difference plus the observed level at the
+previous date), equal to \code{.pred_oos} and \code{actual} when it was not. A
+message says when the models' records start on different dates.
 \item \code{benchmarks}: Univariate benchmarks of the target (see
 \code{\link[=univariate_benchmarks]{univariate_benchmarks()}}): \code{oos}, the naive, MA(4) and AR(1) one-step
 forecasts at every date of \code{nowcast_oos}, in its layout and on its scale
 (\code{NULL} when intervals were not computed), and \code{nowcast}, their level
 forecasts for the nowcast dates (\code{date}, \code{.model_desc}, \code{.pred},
 \code{window_n}).
+\item \code{anchored}: The AR-anchored nowcasts (see \code{\link[=anchored_nowcast]{anchored_nowcast()}}): the
+Ensemble (\code{.model_desc} \code{"Anchored_Ensemble"}) and the best model
+(\code{"Anchored_Best"}; its name in \code{best_model}) each combined with the
+AR(1) benchmark, with the weight on the AR(1) chosen leave-future-out
+on the out-of-sample record. \code{oos} is the anchored series over that
+record, in the layout and on the scale of \code{nowcast_oos} plus \code{w_ar} (the
+weight at each date) and \code{n_prior} (the prior errors it was chosen on;
+\code{NA} values until eight exist). \code{nowcast} holds the anchored nowcasts in
+levels for the nowcast dates at every confidence level of
+\code{nowcast_all_models}: \code{date}, \code{.model_desc}, \code{.pred}, \code{.pred_lower},
+\code{.pred_upper}, \code{conf_level}, \code{w_ar} (the weight chosen on the whole
+record) and \code{n_scores} (the absolute combination errors the band is
+calibrated on, by the additive conformal rule of the other intervals).
+\code{NULL} when intervals were not computed. Nothing is refitted.
+\item \code{calibration_pool}: The calibration pool applied to the bands:
+\code{exclude} and \code{start} (the arguments as dates, \code{NULL} when not given)
+and \code{dates}, a data frame with every calibration date and whether it is
+\code{in_pool} (\code{NULL} when intervals were not computed).
+\item \code{ensemble}: The combiner of the Ensemble (\code{"inverse_loss"} or \code{"median"}).
+\item \code{ensemble_min_share}: The floor on its membership (\code{NULL} when every
+member is required).
+\item \code{guard}: The guards: \code{k} (the per-date plausibility guard's constant,
+\code{NULL} when off), \code{removed}, the predictions its rule reached (\code{date},
+\code{.model_desc}, \code{.pred} and \code{center} in the fitted units, \code{threshold},
+\code{stage} \code{"calibration"} or \code{"table"}, and \code{set_aside}, \code{FALSE} for the
+rows the majority rule left alone; see \code{\link[=extract_all_results]{extract_all_results()}}; zero
+rows when none, \code{NULL} when intervals were not computed), and \code{cv_k}
+(the cross-validation guard's constant, \code{NULL} when off).
 \item \code{intervals_failed}: \code{TRUE} when the interval step failed (its error
 message in \code{intervals_error}); the failure is also raised as a warning
 and \code{\link[=outputNowcast]{outputNowcast()}} reports it. \code{FALSE} otherwise, also when
 \code{compute_intervals = FALSE}.
+\item \code{diagnostics}: What went wrong on the way, each item also raised once
+as a warning: \code{dropped_models}, the models that left the suite before
+selection (\code{model}, \code{stage} \code{"tuning"} when the tuning failed in every
+resample or \code{"refresh"} when a \code{tuning = FALSE} re-evaluation failed,
+and the error \code{message}); \code{failed_fits}, the refits that failed in the
+calibration windows (\code{date}, \code{.model_desc}, \code{stage}, \code{message}; those
+windows are \code{NA} in \code{nowcast_oos} and enter no interval); and
+\code{empty_records}, the models whose out-of-sample record is entirely
+\code{NA}; and \code{refit_check}, one row per model comparing the in-sample
+error of the fitted model over the fitted sample with its
+cross-validated error (\code{.model_desc}, \code{metric}, \code{cv}, \code{insample},
+\code{ratio}, \code{sd_fitted}, \code{constant}, \code{k}, \code{flagged}; see the section
+"Refit consistency check" of \code{\link[=extract_all_results]{extract_all_results()}}); and \code{cv_guard},
+one row per model of the cross-validation guard (\code{wflow_id}, \code{mean},
+\code{ratio} to the suite's median, \code{dropped}; \code{NULL} when intervals were
+not computed); and \code{ensemble_members}, the dates of the out-of-sample
+record where the Ensemble lacked a member of the suite (\code{date},
+\code{n_members}, \code{missing}); and \code{near_ties}, one row per model of the
+suite in the order of the metric (\code{wflow_id}, \code{mean}, \code{std_err}, \code{gap}
+to the selected model's mean, \code{gap_se} in units of the selected
+model's standard error, \code{tied} when at most one standard error away,
+\code{rank}): the selection is a near-tie when a second row is \code{tied}, and
+a message says so at the fit (see the section "Selection and
+near-ties"); and \code{shap_models}, one row per model whose nowcast was
+decomposed (\code{wflow_id}, \code{rank}, \code{decomposed}, \code{message}; see the
+section "Shapley decompositions"). All empty, or unflagged, when nothing failed. Before
+0.0.9.9 these failures were silent, and a model whose tuning failed
+stopped the call.
 \item \code{all_results}: Results of the grid tuning process.
 \item \code{formula_nowcast}: The formula used to fit the regression model.
-\item \code{data_nowcast}: The data used to fit the regression model.
+\item \code{data_nowcast}: The data used to fit the regression model (every row,
+the nowcast rows filled where \code{na_handling} fills them).
+\item \code{data_fit}: The fitted sample: the complete rows of \code{data_nowcast}, the
+rows every model is fitted on and the calibration windows are taken
+from, in \code{\link[=extract_all_results]{extract_all_results()}} as well.
 \item \code{na_handling}: The missing-data strategy actually applied (echoes the
 resolved \code{na_handling} argument).
 \item \code{na_summary}: Data frame with per-predictor share of NAs over the full
@@ -207,7 +349,131 @@ model selection based on the best performance.
 \details{
 The function preprocesses the data, sets up cross-validation splits, and builds a recipe for model tuning. It then
 evaluates each model based on the specified metric and returns the best-performing model and its predictions.
+
+The fitted sample is the complete rows of the data after differencing and
+lags. A predictor observed later than the target shortens it from the
+start; a message names the first fitted date and the predictors missing
+before it. The random forest's block bootstrap is capped at the training
+rows of each refit (see \code{\link[=fit_rangerts_ts]{fit_rangerts_ts()}}), so its out-of-sample record
+starts with the others'.
+
+With \code{lags_y > 0} the lagged target is a predictor, and on the second and
+later nowcast rows (several consecutive quarters without the target) it
+points to a quarter that has no value yet. Each model fills those cells
+with its own prediction of the earlier nowcast row, row by row, and then
+forecasts the nowcast rows together, with the same conformal interval as
+for a single row; the interval step of \code{\link[=extract_all_results]{extract_all_results()}} does the
+same model by model. The out-of-sample record is not affected, since its
+windows end on observed quarters.
 }
+\section{Sample size}{
+
+The models are fitted on the complete rows of \code{data} after differencing
+and lags, so one predictor that starts late or stops early shortens the
+sample of every model (the message at the start of the call names it).
+The mechanics set a low floor: the block bootstrap of
+\code{\link[=cv_plan_custom]{cv_plan_custom()}} holds out four quarters per resample with a block of
+at most a quarter of the sample, the out-of-sample record starts after
+\verb{max(10, number of models + 2)} fitted quarters (the eleventh with the
+eight default models), and a model needs five calibration dates for an
+interval. In practice the rule of thumb is about forty complete
+quarters: below that the cross-validation ranks the models on few,
+heavily overlapping blocks and calibrates the intervals on few dates,
+and the selection between models rests on differences within their
+standard errors. The paper's examples and the panel runs use forty to
+eighty quarters.
+}
+
+\section{Selection and near-ties}{
+
+The selected model is the one with the best mean cross-validated
+\code{metric_select} over the resamples (\code{best_model_name}, rank 1 of
+\code{table_all_ranked}). Its margin is usually small: the second-ranked model
+is often within one standard error of the first, and the selected model
+is often not the out-of-sample best of its suite. Selection rules that
+use the out-of-sample record to break the ties were evaluated
+leave-future-out and none did better than the plain rank, while the
+Ensemble and the anchored Ensemble did. The remedy
+for the selection risk is therefore the headline of \code{\link[=outputNowcast]{outputNowcast()}},
+the anchored Ensemble, which does not depend on the selection (since
+0.0.9.9), not another selection rule. The selection itself is unchanged;
+since 0.0.9.9 the fit reports the near-ties: \verb{$diagnostics$near_ties}
+lists every model of the suite in the order of the metric with its gap
+to the selected model in units of the selected model's standard error and
+\code{tied} for a gap of at most one, and a message at the fit names the tied
+models when there are any. Read the selected model's nowcast and its SHAP
+decomposition as those of one of the tied models when the message
+appears.
+}
+
+\section{Shapley decompositions}{
+
+The nowcast of the selected model is decomposed into the predictors'
+contributions by the sampling Shapley estimator of Strumbelj and
+Kononenko (\code{DALEX::predict_parts(type = "shap")}, \code{shap_B}
+permutations, seeded with \code{seed}): \code{shap}, in the break-down
+layout (\code{variable_name}, \code{contribution}, the intercept and the
+prediction as rows; a \code{"Lagged GDP"} row for a differenced target,
+last quarter's level added back by the back-transformation, with the
+prediction row then in levels). Since 0.0.9.9 the same
+decomposition is made for the top \code{shap_models} models by
+cross-validated rank (default 3; the selected model first), in
+\code{shap_top}, because the selection is often a near-tie (see
+"Selection and near-ties") and the question "which
+predictors carry the nowcast" then has as many answers as there are
+near-tied models; \code{outputNowcast()} tabulates and charts them side
+by side. The other models are the table's full-sample fits (the same
+fits, under the same seed, as \code{nowcast_all_models}; refitted as the
+table would when the interval step did not run); their level nowcast for
+the \code{"Lagged GDP"} row is the table's. A model whose decomposition
+fails (an engine the explainer cannot call) is left out with a warning
+and a row in \code{diagnostics$shap_models}; the selected model's
+decomposition does not depend on the others. \code{shap_values()}
+decomposes any model of the suite at any date.
+}
+
+\section{Sparsity of the Elastic Net and PLS}{
+
+Both default models can set predictors aside, and the cross-validation
+selects such configurations when no predictor carries signal in the
+resamples; the fitted path is then flat (the training mean, or a step on
+a dummy) and the Shapley table shows zeros. This is the selection
+saying that the sample mean is the best available nowcast, not a
+failure. The ranges, as set by \pkg{parsnip} and \pkg{dials} and
+confirmed on the vendored versions: the Elastic Net (\code{glmnet}) is tuned
+over \code{penalty} from 1e-10 to 1 on a log scale, with the predictors
+normalized and the target as supplied, and \code{mixture} from 0.05 (nearly
+ridge) to 1 (lasso); near 1, the number of predictors the path keeps
+falls with the penalty relative to the predictors' covariances with the
+target, and the top of the range keeps one or none on a target of
+ordinary scale. The PLS (\code{mixOmics}, sparse PLS through \pkg{plsmod})
+is tuned over \code{num_comp} from 1 to 4 components, whatever the number of
+predictors, and \code{predictor_prop} in (0, 1], the share of predictors each
+component keeps: \code{ceiling(predictor_prop * p)} of the \code{p} predictors,
+never fewer than one, so a PLS nowcast always rests on at least one
+predictor. Neither grid is changed by the package.
+}
+
+\section{Parallel tuning and memory}{
+
+The package sets no parallel plan; the tuning runs on the plan the user
+sets with \code{\link[future:plan]{future::plan()}} (sequential by default). The tuning is
+\code{tune::tune_grid()} with \code{parallel_over = "everything"} and the
+predictions and workflows saved (\code{save_pred}, \code{save_workflow}), so each
+worker holds the data, the workflow set and the results of every resample
+and configuration it evaluates: with \code{grid_levels = 100} and \code{reps = 99}
+that is of the order of a gigabyte per worker on a panel of fifty
+quarters, and several times more with many predictors. Size the number of
+workers to the memory of the machine rather than to its cores, or reduce
+\code{grid_levels} and \code{cv_param$reps}. A \code{future.globals.maxSize} error means
+the export to the workers is too large; raise
+\code{options(future.globals.maxSize = )} or run sequentially. \code{future}
+1.40.0 or later is required: from that version a worker that dies
+(killed for memory, typically) is relaunched instead of ending the call.
+The tuning spec of a fit (\link{tuning_spec}) keeps a \code{tuning = FALSE} refresh
+light, but not the tuning run itself.
+}
+
 \examples{
 \dontrun{
 # Example usage of the macroNowcast function

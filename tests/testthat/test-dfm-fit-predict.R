@@ -210,3 +210,91 @@ test_that("the DFM engine responds to trailing-row predictors inside macroNowcas
   fit_b <- fit_fun(df_b)
   expect_false(isTRUE(all.equal(tail(fit_a$nowcast$.pred, 1), tail(fit_b$nowcast$.pred, 1))))
 })
+
+# =============================================================================
+# 0.0.8.5: in-sample rows are matched wherever they sit in new_data; a row that is not a training row no longer turns every row new
+# =============================================================================
+
+test_that("predict_dfm matches the training rows wherever they sit and nowcasts the others", {
+  df <- make_dfm_data(60, 5)
+  fit <- dfm_fit(y ~ ., data = df[1:55, ], r = 1, p = 1)
+  base <- predict_dfm(fit, new_data = df)
+  expect_gt(sd(base[1:55]), 0.1)
+  # a row that is not a training row (one predictor missing, another moved)
+  # between the training rows 30 and 31
+  foreign <- df[31, ]
+  foreign$x1 <- NA; foreign$x2 <- foreign$x2 + 5
+  new <- rbind(df[1:30, ], foreign, df[31:60, ])
+  p <- predict_dfm(fit, new_data = new)
+  expect_length(p, 61)
+  expect_equal(p[1:30], base[1:30])
+  expect_equal(p[32:56], base[31:55])
+  expect_true(is.finite(p[31]))
+  expect_true(all(is.finite(p[57:61])))
+  # not a constant, as the block comparison of 0.0.8.4 made it
+  expect_gt(sd(p[c(1:30, 32:56)]), 0.1)
+  # a subset of the training rows, out of order, gets each row's own value
+  sub <- predict_dfm(fit, new_data = df[c(40, 3, 17), ])
+  expect_equal(sub, base[c(40, 3, 17)])
+})
+
+test_that("the DFM's fitted values and nowcast are not a constant when a historical row is out of the fitted sample", {
+  skip_on_cran()
+  df <- make_dfm_data(50, 4)
+  df$gdp <- df$y; df$y <- NULL
+  df$gdp[50] <- NA
+  df[20, c("x1", "x2")] <- NA               # a historical row out of the fitted sample
+  fit <- suppressWarnings(suppressMessages(
+    macroNowcast(gdp ~ ., data = df, models_list = .default_models["DFM"],
+                 grid_levels = 3, cv_param = list(reps = 4), seed = 3,
+                 conf_method = "split", compute_shap = FALSE, difference = "none")))
+  expect_false(df$date[20] %in% fit$nowcast$date)
+  fitted <- fit$nowcast$.pred[fit$nowcast$date %in% fit$data_fit$date]
+  expect_gt(sd(fitted), 0.05 * sd(df$gdp, na.rm = TRUE))
+  rc <- fit$diagnostics$refit_check
+  expect_false(isTRUE(rc$constant[rc$.model_desc == "normalized_DFM"]))
+})
+
+# =============================================================================
+# 0.0.8.6: the state space is rebuilt when the object stores none (dfms
+# before 1.0), and the fallback warning says why
+# =============================================================================
+
+test_that("predict_dfm rebuilds the state space from A, C, Q, R and nowcasts as with the stored one", {
+  df <- make_dfm_data(60, 6)
+  for (rp in list(c(1, 1), c(1, 4), c(2, 3))) {
+    fit <- dfm_fit(y ~ ., data = df[1:55, ], r = rp[1], p = rp[2])
+    skip_if(is.null(fit$ss_full), "this dfms stores no state space; the rebuilt path is the only one")
+    old <- fit; old$ss_full <- NULL          # what dfms 0.3.0 returns
+    ss <- IMFNow:::.dfm_state_space(old)
+    expect_true(ss$rebuilt)
+    expect_equal(dim(ss$A), c(prod(rp), prod(rp)))
+    expect_equal(as.numeric(ss$A[seq_len(rp[1]), , drop = FALSE]), as.numeric(fit$A))
+    expect_equal(as.numeric(ss$C[, seq_len(rp[1]), drop = FALSE]), as.numeric(fit$C))
+    stored  <- predict_dfm(fit, new_data = df)
+    rebuilt <- expect_no_warning(predict_dfm(old, new_data = df))
+    expect_equal(rebuilt[1:55], stored[1:55])
+    # the stored state space carries the EM's initial state and covariance,
+    # the rebuilt one a zero state and the unconditional covariance: after
+    # 55 training rows they differ at the third decimal of the nowcast
+    expect_equal(rebuilt[56:60], stored[56:60], tolerance = 1e-2)
+  }
+  # and the rebuilt path responds to the predictors of the new rows
+  fit <- dfm_fit(y ~ ., data = df[1:55, ], r = 1, p = 1); fit$ss_full <- NULL
+  base <- predict_dfm(fit, new_data = df)
+  up <- df; xcols <- paste0("x", 1:6)
+  up[56:60, xcols] <- up[56:60, xcols] + 3 * sapply(df[xcols], sd)
+  expect_true(all(predict_dfm(fit, new_data = up)[56:60] > base[56:60]))
+})
+
+test_that("the fallback warning says why the factor forecast is used", {
+  df <- make_dfm_data(60, 5)
+  fit <- dfm_fit(y ~ ., data = df[1:55, ], r = 1, p = 1)
+  none <- fit; none$ss_full <- NULL; none$Q <- NULL     # nothing to rebuild from
+  expect_null(IMFNow:::.dfm_state_space(none))
+  rlang::reset_warning_verbosity("imfnow_dfm_smoother_fallback_no_ss")
+  expect_warning(p <- predict_dfm(none, new_data = df[56:57, ]),
+                 "neither a stored state space nor the matrices .* ignores the predictors")
+  expect_length(p, 2)
+  expect_true(all(is.finite(p)))
+})

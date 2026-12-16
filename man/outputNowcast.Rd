@@ -11,13 +11,23 @@ outputNowcast(
   save_path = getwd(),
   export_csv = FALSE,
   display_plots = FALSE,
-  save_plots = FALSE
+  save_plots = FALSE,
+  country_name = NULL,
+  headline = c("anchored_ensemble", "ensemble", "best"),
+  labels = NULL,
+  shap_top_k = 10L,
+  loss_scale = c("ratio", "metric"),
+  plot_size = c(10, 6),
+  base_size = 11
 )
 }
 \arguments{
 \item{nowcast_fit}{A fitted model object that contains the nowcast formula and predictions.}
 
-\item{country_iso3}{A character string representing the ISO3 code of the country for which the nowcast is generated.}
+\item{country_iso3}{A character string: the ISO3 code of the country,
+from which the display name is derived with \pkg{countrycode}; a code
+the catalogue does not know, or any other label (a region, a sector), is
+used as the label itself.}
 
 \item{start_date}{A Date object representing the start date for the analysis. Defaults to "2018-01-01".}
 
@@ -25,17 +35,88 @@ outputNowcast(
 
 \item{export_csv}{A logical value indicating whether to save main outputs to csv files. Defaults to FALSE.}
 
-\item{display_plots}{A logical value indicating whether to display plots. Defaults to FALSE.}
+\item{display_plots}{A logical value indicating whether to print the plots
+on the current graphics device. Defaults to FALSE.}
 
 \item{save_plots}{A logical value indicating whether to save plots to the specified save path. Defaults to FALSE.}
+
+\item{country_name}{An optional label for the panel, used in the titles
+and the file names in place of the name derived from \code{country_iso3}.}
+
+\item{headline}{The series the headline nowcast is taken from, in the
+order they are tried: the first with a finite value at the nowcast date
+is the headline. Default \code{c("anchored_ensemble", "ensemble",
+"best")}: the AR-anchored Ensemble (\code{nowcast_fit$anchored}), the
+Ensemble of the per-model table, the selected model
+(\code{nowcast_fit$nowcast}). \code{"best"} alone names the selected
+model, the headline of every version before 0.0.9.9. See the section
+"The headline".}
+
+\item{labels}{Display names for the predictors on the Shapley chart:
+\code{NULL} (underscores become spaces: \code{ind_prod} is shown as
+"ind prod") or a character vector named by variable
+(\code{c(ind_prod = "Industrial production")}; variables not named keep
+the default). The tables keep the variable names.}
+
+\item{shap_top_k}{The number of predictors drawn on the Shapley charts:
+the \code{shap_top_k} largest contributions in absolute value (on the
+top-models chart, the predictors with the largest contribution in any
+model), the rest summed in one "Other (n predictors)" bar (drawn last,
+in grey). Default 10; \code{NULL} or \code{Inf} draws every predictor.
+The tables always hold every predictor.}
+
+\item{loss_scale}{The horizontal scale of the loss chart: \code{"ratio"}
+(default), the ratio of each model's mean cross-validated loss to the
+selected model's on a log axis (the selected model at 1, a dotted
+line), so that one model with a loss far above the rest does not
+flatten the differences between the others; or \code{"metric"}, the
+metric itself, the chart of every version before 0.0.9.9. A concordance
+metric (\code{ccc}, \code{rsq}) is always drawn on its own scale. The
+metric's value is printed next to each model on either scale.}
+
+\item{plot_size}{Width and height, in inches, of the saved figures
+(default \code{c(10, 6)}; every figure, the Shapley chart included, is
+saved at 300 dpi).}
+
+\item{base_size}{Base font size of the charts, passed to
+\code{\link{theme_IMF}} (default 11; 14 or more for a slide).}
 }
 \value{
 A list containing the following elements:
 \item{nowcast_results}{A data frame containing the nowcast results including actual, predicted, and confidence intervals.}
-\item{norm_shapley}{A data frame of Shapley values showing the contribution of each variable to the prediction.}
-\item{prediction_plot}{A ggplot object of the nowcast results.}
-\item{loss_plot}{A ggplot object comparing the loss metrics of all models.}
-\item{shapley_plot}{A ggplot object visualizing the Shapley decomposition.}
+\item{norm_shapley}{A data frame of Shapley values showing the contribution of each variable to the prediction (every row of the decomposition but the intercept and the total, the \code{"Lagged GDP"} row of a differenced target included).}
+\item{prediction_plot}{A ggplot object: the target and the best model's
+prediction over the history, the nowcast marked at the nowcast dates, the
+conformal prediction interval at \code{conf_level} as a shaded band, and
+the headline nowcast with its interval in the caption.}
+\item{loss_plot}{A ggplot object: the cross-validated metric of every model
+(mean and one standard error across the replications), best model first
+and highlighted, on the scale \code{loss_scale} names, with the
+metric's value printed next to each model.}
+\item{shapley_plot}{\code{NULL}, with \code{norm_shapley}, for a fit made
+with \code{compute_shap = FALSE}. Otherwise a ggplot object: the Shapley contributions of the
+predictors to the nowcast, on their own scale. When the target was
+differenced, the lagged level that the back-transformation adds (the
+\code{"Lagged GDP"} row of \code{norm_shapley}, often half of the total)
+is stated in the caption with its value and is not drawn as a bar. The
+predictors carry the display names of \code{labels}; beyond
+\code{shap_top_k} of them the rest are summed in an "Other" bar; when
+no predictor contributes (a model that kept none) the caption says so.}
+\item{norm_shapley_top}{A data frame of the Shapley decompositions of the
+top-ranked models (\code{nowcast_fit$shap_top}, see the section "Shapley
+decompositions" of \code{\link{macroNowcast}}): one row per model and
+predictor (\code{model}, \code{variable}, \code{contribution}; the
+\code{"Lagged GDP"} row of a differenced target included, the intercept
+and the total left out), the selected model first. \code{NULL} for a fit
+made with \code{compute_shap = FALSE}. Exported as
+\code{shapley_top_models.csv}.}
+\item{shapley_top_plot}{A ggplot object when \code{shap_top} holds two or
+more models, else \code{NULL}: the predictors' contributions in the
+top-ranked models side by side (one colour per model, the selected
+model first), the \code{shap_top_k} predictors with the largest
+contribution in any model drawn and the rest summed per model in an
+"Other" bar, the nowcast and intercept of each model in the caption.
+Saved as \code{shapley_top_models_<label>.png}.}
 \item{MCS_results}{The raw Model Confidence Set table (\code{MCSprocedure}'s
 \code{@show} slot; its contents depend on the installed MCS version).
 The loss is the squared error of each model's (and the Ensemble's)
@@ -59,18 +140,64 @@ computed on.}
 \item{MCS_models_dropped}{Candidates (models or \code{"Ensemble"}) left out
 of the out-of-sample loss matrix because they had fewer than 10 finite
 out-of-sample predictions; empty when none was dropped.}
-\item{oos_loss_table}{Data frame comparing every model, the Ensemble and
+\item{oos_loss_table}{Data frame comparing every model, the Ensemble,
 the univariate benchmarks (naive carry-forward, four-quarter moving
-average, AR(1); see \code{\link{univariate_benchmarks}}) on the dates of
+average, AR(1); see \code{\link{univariate_benchmarks}}) and the
+AR-anchored nowcasts (\code{"Anchored_Ensemble"}, \code{"Anchored_Best"};
+see \code{\link{anchored_nowcast}}) on the dates of
 the out-of-sample record where the Ensemble is finite: \code{model},
-\code{kind}, \code{n}, \code{rmse}, \code{mae}, \code{me} and
-\code{rmse_rel_naive}; sorted by RMSE. Exported as
-\code{loss_out_of_sample.csv}; the benchmark rows are also appended to
-\code{nowcast_out_of_sample.csv}. \code{NULL} when the fit has no
-out-of-sample record.}
+\code{kind} (\code{"model"}, \code{"ensemble"}, \code{"benchmark"} or
+\code{"anchored"}), \code{n}, \code{rmse}, \code{mae}, \code{me} and
+\code{rmse_rel_naive}; sorted by RMSE. A row's statistics are computed
+on the dates where its prediction is finite (\code{n}): the anchored
+rows cover the dates from the ninth record error on, fewer than the
+others, and \code{rmse_rel_naive} divides each row's RMSE by the naive
+RMSE on that row's own dates. Exported as
+\code{loss_out_of_sample.csv}; the benchmark and anchored rows are also
+appended to \code{nowcast_out_of_sample.csv}. \code{NULL} when the fit
+has no out-of-sample record.}
 \item{benchmarks_nowcast}{The benchmarks' level forecasts for the nowcast
 dates (\code{date}, \code{.model_desc}, \code{.pred}, \code{window_n});
 exported as \code{nowcast_benchmarks.csv}.}
+\item{calibration_pool}{The calibration pool of the bands
+(\code{nowcast_fit$calibration_pool}): \code{exclude}, \code{start} and
+the number of calibration dates \code{n_in_pool} and \code{n_out_of_pool};
+a message says so when a restriction is active. \code{NULL} for a fit
+without the element.}
+\item{headline}{The headline nowcast, one row per nowcast date (see the
+section "The headline"): \code{date}, \code{headline} (the series),
+\code{.pred}, \code{.pred_lower}, \code{.pred_upper}, \code{conf_level},
+\code{w_ar}, \code{n_scores}; exported as \code{nowcast_headline.csv}.}
+\item{headline_plot}{A ggplot object: the out-of-sample record of the
+anchored Ensemble and the selected model with their bands and nowcast
+points (see the same section); \code{NULL} without a record.}
+\item{headline_record}{The table behind \code{headline_plot}; exported as
+\code{nowcast_headline_record.csv}.}
+\item{anchored_nowcast}{The AR-anchored nowcasts for the nowcast dates
+with their bands at every confidence level and the weight on the AR(1)
+(\code{nowcast_fit$anchored$nowcast}); exported as
+\code{nowcast_anchored.csv}. \code{NULL} when the fit has no
+out-of-sample record.}
+\item{differencing}{The stationarity treatment of the fit
+(\code{nowcast_fit$differencing}: \code{variable}, \code{differenced},
+\code{rule}, \code{kpss_d}); a message states which series are in first
+differences, and the table is exported as \code{differencing.csv}.
+\code{NULL} for a fit without the element.}
+
+\code{nowcast_out_of_sample.csv} holds the out-of-sample record
+(\code{nowcast_fit$nowcast_oos}) with the benchmark and anchored rows
+appended: \code{.pred_oos} and \code{actual} on the fitted scale (first
+differences when the target was differenced) and \code{.pred_level} and
+\code{actual_level} in levels of the target.
+
+With \code{export_csv = TRUE}, the predictions that the plausibility guard
+of \code{\link{macroNowcast}} set aside (\code{nowcast_fit$guard$removed}),
+if any, are exported as \code{nowcast_guarded.csv}; a guarded prediction is
+\code{NA} in the out-of-sample record, so the Model Confidence Set, which
+keeps the dates where every candidate is finite, drops that date. When the
+cross-validation guard dropped a model from the Ensemble, its table
+(\code{nowcast_fit$diagnostics$cv_guard}) is exported as
+\code{ensemble_cv_guard.csv}.
 \item{MCS_survivors}{Character vector of models in the \code{(conf_level)}
 Model Confidence Set, i.e. those with MCS p-value >= 1 - \code{conf_level}
 (Hansen et al., 2011). Stable across MCS package versions; \code{NULL}
@@ -97,3 +224,39 @@ confidence level), \code{outputNowcast} falls back to recomputing it via
 \code{\link{extract_all_results}} with the default interval settings and
 emits a message.
 }
+\section{The headline}{
+
+Since 0.0.9.9 the headline nowcast is, by default, the AR-anchored
+Ensemble: it combines the Ensemble with the AR(1) benchmark, its weight
+chosen on the out-of-sample record, and does not depend on the selection
+of a single model. The headline is reported in \code{headline} (one row per
+nowcast date: the series, its value and band at \code{conf_level}, the
+anchored series' AR weight and the number of errors its band is
+calibrated on), printed as a message, and exported as
+\code{nowcast_headline.csv}. Nothing else changes: the prediction chart,
+\code{nowcast_results} and \code{nowcast_best_model.csv} are the selected
+model's, as before, because the SHAP decomposition belongs to it and
+downstream readers read those files.
+
+A second chart, \code{headline_plot} (saved as \code{headline_<label>.png}),
+shows the out-of-sample record of the anchored Ensemble and of the
+selected model in levels of the target, from \code{start_date}, with the
+nowcast points at the end: every value on it was predicted from data
+before its date, so the two series are compared on equal terms (the
+prediction chart's history is the selected model's in-sample fit). Each
+series carries its band at \code{conf_level}, calibrated on its own
+absolute out-of-sample errors over the record (the anchored Ensemble's
+nowcast band is the stored one, built the same way; the selected model's
+nowcast point takes the same construction here, its conformal-split band
+staying on the prediction chart); the anchored Ensemble's band is filled,
+the selected model's dotted. The table behind the chart is
+\code{headline_record} (\code{date}, \code{series}, \code{kind}
+\code{"record"} or \code{"nowcast"}, \code{.pred}, \code{actual},
+\code{lower}, \code{upper}, \code{conf_level}), exported as
+\code{nowcast_headline_record.csv}. Both are \code{NULL} for a fit
+without an out-of-sample record (one made with \code{compute_intervals =
+FALSE}), which has no anchored series either: its headline is the
+Ensemble of the per-model table this function recomputes, or the
+selected model.
+}
+

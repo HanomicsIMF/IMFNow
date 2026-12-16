@@ -85,7 +85,8 @@ test_that("check_tuning() fails on a different target, predictor set or model li
   expect_identical(status_of(ck, "models"), "fail")
   expect_match(ck$detail[ck$check == "models"], "requested but not in the tuning: PLS")
   ck <- check_tuning(spec, d, models_list = .default_models["PLS"])
-  expect_match(ck$detail[ck$check == "models"], "tuned but not requested: Elast")
+  expect_identical(status_of(ck, "models"), "fail")
+  expect_match(ck$detail[ck$check == "models"], "requested but not in the tuning: PLS")
 })
 
 # =============================================================================
@@ -124,6 +125,21 @@ test_that("check_tuning() warns on order, sample window, age and versions", {
   ck <- check_tuning(spec_v, d)
   expect_identical(status_of(ck, "package_versions"), "warn")
   expect_match(ck$detail[ck$check == "package_versions"], "tune 0.0.1 ->")
+  expect_identical(status_of(check_tuning(spec, d), "package_versions"), "ok")
+  expect_identical(check_tuning(spec, d)$detail[check_tuning(spec, d)$check == "package_versions"],
+                   "same tidymodels and engine package versions")
+  # another engine version produced the spec (dfms 0.3.0 against 1.0.0)
+  spec_e <- spec; spec_e$tidymodels_versions["dfms"] <- "0.3.0"
+  ck <- check_tuning(spec_e, d)
+  if (as.character(utils::packageVersion("dfms")) == "0.3.0") {
+    expect_identical(status_of(ck, "package_versions"), "ok")
+  } else {
+    expect_identical(status_of(ck, "package_versions"), "warn")
+    expect_match(ck$detail[ck$check == "package_versions"], "dfms 0.3.0 ->")
+  }
+  # a spec of an earlier version carries the tidymodels packages only: compared on those
+  spec_o <- spec; spec_o$tidymodels_versions <- spec_o$tidymodels_versions[c("tune", "workflows", "recipes")]
+  expect_identical(status_of(check_tuning(spec_o, d), "package_versions"), "ok")
 
   # a spec from a bare workflow set has no sample window: those checks are skipped
   spec_ws <- extract_tuning(uga_spec_fixture()$all_results, metric_select = "rmse")

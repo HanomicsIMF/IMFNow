@@ -19,10 +19,10 @@ Generates predictions of the dependent variable from a fitted DFM object for
 in-sample rows and for new rows, on the original scale of the data.
 }
 \details{
-Rows of \code{new_data} that reproduce the training predictor rows (the
-leading rows, compared value by value) are in-sample rows and receive the
-fitted common component of the training fit. Every other row is a new
-observation: a ragged-edge row whose predictors are (at least partly)
+Rows of \code{new_data} that reproduce a training predictor row (compared
+value by value, wherever the row sits in \code{new_data}) are
+in-sample rows and receive the fitted common component of the training
+fit at that row. Every other row is a new observation: a ragged-edge row whose predictors are (at least partly)
 observed while the target is not. For those rows the Kalman filter and
 smoother of the fitted model (\code{dfms::SKFS}, with the estimated system
 matrices held fixed) are run over the training matrix extended by the new
@@ -34,12 +34,30 @@ re-estimating any parameter. An h-step factor forecast would ignore the
 predictor values of the nowcast rows, and re-estimating the model by EM on
 the augmented matrix is slow inside tuning loops.
 
-When a new row has no finite predictor value at all, when the fitted object
-carries no stored state space (\code{save.full.state = FALSE}), or when the
-smoother fails, the h-step factor forecast of the training fit is used for
-the new rows instead and a warning is issued once per session. Objects
+The state space is the one \code{dfms::DFM()} stores (\code{ss_full},
+dfms 1.0 and later); with an older \code{dfms} (0.3.0 stores none) or
+\code{save.full.state = FALSE} it is rebuilt in companion form from the
+fitted \code{A}, \code{C}, \code{Q} and \code{R}, with a zero initial
+state and the unconditional factor covariance (before 0.0.9.9 such
+objects fell back to the factor forecast on every nowcast row). When a new
+row has no finite predictor value at all, when neither the state space nor
+the matrices are there, or when the smoother fails, the h-step factor
+forecast of the training fit is used for the new rows instead, which
+ignores the predictors observed in those rows, and a warning saying why is
+issued once per session. Objects
 without the \code{"imfnow"} attribute (not fitted through this package)
 always use the factor-forecast path.
+
+Across \code{dfms} versions the engine reproduces: on the Uganda example
+data, \code{dfms} 0.3.0 and 1.0.1 return the same \code{A}, \code{C},
+\code{Q}, \code{R}, factors and log-likelihood for every configuration
+tried and, through this function, the same in-sample predictions and the
+same nowcast, to the last digit.
+Before 0.0.9.9, DFM records could differ between two installations with
+different \code{dfms} versions (1.0.0 on one, 0.3.0 on the other), because
+the Kalman-smoother nowcast ran on the first and the factor forecast on
+the second; the tuning spec now stamps the \code{dfms} version so that
+\code{\link{check_tuning}} reports such a difference.
 }
 \examples{
 \dontrun{

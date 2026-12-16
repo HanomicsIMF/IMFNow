@@ -119,3 +119,31 @@ test_that("empty predictor_vars returns input unchanged", {
   out <- impute_predictors_linear(df, predictor_vars = character(0))
   expect_equal(out, df)
 })
+
+test_that("bounds = TRUE keeps a regressed value inside the column's training range and records the cell", {
+  set.seed(3)
+  n <- 30
+  x1 <- seq_len(n) + rnorm(n, sd = 0.3)
+  d <- data.frame(date = seq(as.Date("2015-01-01"), by = "quarter", length.out = n),
+                  x1 = x1, x2 = 3 * x1 + rnorm(n, sd = 0.3), x3 = -x1 + rnorm(n, sd = 0.3))
+  preds <- c("x1", "x2", "x3")
+  train <- 1:(n - 1)
+  # the last row is far outside the training rows: the regression extrapolates
+  d$x1[n] <- 500; d$x2[n] <- NA; d$x3[n] <- NA
+  free <- impute_predictors_linear(d, preds, training_rows = train)
+  expect_gt(free$x2[n], max(d$x2[train]))
+  expect_null(attr(free, "imputation_bounded"))
+  kept <- impute_predictors_linear(d, preds, training_rows = train, bounds = TRUE)
+  expect_equal(kept$x2[n], max(d$x2[train]))
+  expect_equal(kept$x3[n], min(d$x3[train]))
+  bd <- attr(kept, "imputation_bounded")
+  expect_identical(sort(bd$column), c("x2", "x3"))
+  expect_identical(unique(bd$date), d$date[n])
+  expect_equal(bd$value[bd$column == "x2"], free$x2[n])
+  expect_equal(bd$bounded[bd$column == "x2"], max(d$x2[train]))
+  # a value inside the range is untouched and nothing is recorded
+  d2 <- d; d2$x1[n] <- 15
+  inside <- impute_predictors_linear(d2, preds, training_rows = train, bounds = TRUE)
+  expect_null(attr(inside, "imputation_bounded"))
+  expect_equal(inside$x2[n], impute_predictors_linear(d2, preds, training_rows = train)$x2[n])
+})

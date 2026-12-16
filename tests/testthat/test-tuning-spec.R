@@ -66,6 +66,10 @@ test_that("macroNowcast() returns a tuning spec that mirrors all_results", {
   expect_identical(spec$sample$data_start, as.Date("2010-01-01"))
   expect_identical(spec$sample$n_obs, 39L)
   expect_true(all(c("tune", "workflows", "recipes") %in% names(spec$tidymodels_versions)))
+  # the model engines are stamped too (0.0.9.5)
+  expect_true(all(c("dfms", "forecast", "glmnet", "plsmod", "rangerts", "xgboost", "dbarts", "Cubist") %in% names(spec$tidymodels_versions)))
+  expect_identical(unname(spec$tidymodels_versions["dfms"]), as.character(utils::packageVersion("dfms")))
+  expect_identical(unname(spec$tidymodels_versions["forecast"]), as.character(utils::packageVersion("forecast")))
 
   for (id in names(spec$models)) {
     m <- spec$models[[id]]
@@ -91,7 +95,7 @@ test_that("macroNowcast() returns a tuning spec that mirrors all_results", {
   # serialised (no environment of the macroNowcast() call is dragged along)
   expect_lt(as.numeric(object.size(spec)), 0.25 * as.numeric(object.size(fit$all_results)))
   expect_lt(length(serialize(spec, NULL)), 5e6)
-  expect_lt(length(serialize(fit$all_results$info[[1]]$workflow[[1]], NULL)), 5e6)
+  expect_lt(length(serialize(fit$all_results$info[[1]]$workflow[[1]], NULL)), 1e6)
 
   # extract_tuning() on the fit gives the same spec (up to the time stamp)
   expect_identical(strip_volatile(extract_tuning(fit)), strip_volatile(spec))
@@ -271,4 +275,42 @@ test_that("a refresh on another metric selects from the spec's metrics tables", 
     "Selecting configurations on `mae`"
   )
   expect_true(is.finite(tail(fit_mae$nowcast$.pred, 1)))
+})
+
+# =============================================================================
+# 7. A refresh may use a subset of the tuned models
+# =============================================================================
+
+test_that("a refresh with a subset of the tuned models uses those models only", {
+  skip_on_cran()
+  fit  <- spec_fixture()             # tuned with Elast and PLS
+  spec <- fit$tuning_spec
+  d    <- make_spec_data(40)
+
+  ck <- check_tuning(spec, d, models_list = .default_models["PLS"])
+  expect_identical(ck$status[ck$check == "models"], "ok")
+  expect_match(ck$detail[ck$check == "models"], "1 of the 2 tuned models requested; not used: Elast")
+
+  set.seed(42)
+  expect_message(
+    fit_sub <- suppressWarnings(
+      macroNowcast(gdp ~ ., data = d, tuning = FALSE, grid_results = spec,
+                   models_list = .default_models["PLS"],
+                   cv_param = list(reps = 5), seed = 42,
+                   compute_intervals = FALSE, compute_shap = FALSE)
+    ),
+    "Refreshing 1 of the 2 tuned models"
+  )
+  expect_identical(fit_sub$all_results$wflow_id, "normalized_PLS")
+  expect_identical(fit_sub$best_model_name, "normalized_PLS")
+  expect_true(is.finite(tail(fit_sub$nowcast$.pred, 1)))
+  # the tuning record carried forward is the full one
+  expect_identical(names(fit_sub$tuning_spec$models), names(spec$models))
+
+  # a model that was never tuned is still refused
+  expect_error(
+    macroNowcast(gdp ~ ., data = d, tuning = FALSE, grid_results = spec,
+                 models_list = .default_models[c("PLS", "RF")]),
+    class = "imfnow_tuning_incompatible"
+  )
 })

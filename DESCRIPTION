@@ -1,7 +1,7 @@
 Package: IMFNow
 Title: Generate Predictions of Economic Variables Using Statistical and
         Machine Learning Models
-Version: 0.0.7.1
+Version: 0.0.9.9
 Authors@R: c(
     person(given = "Hany",
            family = "Abdel-Latif",
@@ -29,22 +29,21 @@ License: GPL (>= 3)
 URL: https://github.com/HanomicsIMF/IMFNow
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.3
 Depends: R (>= 3.5.0), magrittr, dplyr, tidyr, tidyverse, tidymodels,
         finetune, workflows, workflowsets (>= 0.1.0), timetk, dials,
         hardhat, parsnip, baguette, rules, plsmod, modeltime, rangerts,
         forecast, MCS (>= 0.2.0), countrycode, DALEX, DALEXtra,
         xgboost, kernlab, dbarts, kknn, probably, glmnet, usemodels,
         recipes, ggplot2, dfms
-Imports: cli, future, future.apply, np, purrr, rlang, tibble, tune,
-        yardstick
+Imports: cli, future (>= 1.40.0), future.apply, np, purrr, rlang,
+        tibble, tune, yardstick
 Suggests: knitr, rmarkdown, rsample, testthat (>= 3.0.0)
 Remotes: hyanworkspace/rangerts
 LazyData: true
 LazyDataCompression: xz
 VignetteBuilder: knitr
 NeedsCompilation: no
-Packaged: 2026-11-10 12:43:12 UTC; root
+Packaged: 2026-12-16 08:11:22 UTC; HAbdel-Latif
 Author: Hany Abdel-Latif [aut, cre],
   Samuele Centorrino [aut],
   Max Sebastian Dovi [aut],

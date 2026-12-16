@@ -4,7 +4,14 @@
 \alias{theme_IMF}
 \title{Custom Theme for IMF Plots}
 \usage{
-theme_IMF()
+theme_IMF(base_size = 11)
+}
+\arguments{
+\item{base_size}{Base font size in points (default 11, the size of the
+subtitle; the title is three points larger, the axis and legend text one
+point smaller, the caption three points smaller). Raise it for a slide,
+lower it for a dense briefing figure; \code{outputNowcast()} passes its own
+\code{base_size} on.}
 }
 \value{
 A ggplot2 theme object with custom settings.
@@ -29,5 +36,7 @@ library(ggplot2)
 ggplot(mtcars, aes(mpg, wt)) +
   geom_point() +
   theme_IMF()
+# larger type for a slide
+ggplot(mtcars, aes(mpg, wt)) + geom_point() + theme_IMF(base_size = 14)
 
 }

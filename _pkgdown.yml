@@ -1,0 +1,47 @@
+# pkgdown site of IMFNow. Build with pkgdown::build_site(); the data of the
+# explorer page are computed in advance by pkgdown/explorer/compute_explorer.R.
+
+url: https://hanomicsimf.github.io/IMFNow/
+
+template:
+  bootstrap: 5
+  bslib:
+    primary: "#004C97"
+
+home:
+  title: "IMFNow: nowcasting GDP with statistical and machine learning models"
+
+navbar:
+  structure:
+    left: [intro, explorer, articles, reference, news]
+    right: [search, github]
+  components:
+    intro:
+      text: Get started
+      href: articles/getting-started.html
+    explorer:
+      text: Explorer
+      href: articles/explorer-headline.html
+
+articles:
+- title: Guides
+  navbar: Guides
+  contents:
+  - getting-started
+  - models-and-setup
+  - interpreting-results
+- title: Explorer
+  navbar: Explorer
+  contents:
+  - articles/explorer-headline
+
+footer:
+  structure:
+    left: [disclaimer]
+    right: [built_with]
+  components:
+    disclaimer: >
+      IMFNow is research software. The views expressed are those of the
+      authors and do not necessarily represent the views of the IMF, its
+      Executive Board, or IMF management. The examples use the public example
+      data bundled with the package.
