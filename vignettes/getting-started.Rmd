@@ -19,7 +19,7 @@ knitr::opts_chunk$set(
 
 The `IMFNow` package provides a collection of machine learning and statistical models to generate real-time predictions ("nowcasts") of GDP and other economic variables. It wraps the `tidymodels` ecosystem with a streamlined interface designed for short macroeconomic time series.
 
-The default model suite includes nine model classes: Elastic Net, Partial Least Squares (PLS), a time-series Random Forest with block bootstrap, XGBoost, Bayesian Additive Regression Trees (BART), Cubist, Neural Network Autoregression (NNETAR), an ARIMAX benchmark, and a Dynamic Factor Model (DFM). An extended suite of 16 models is also available via `.extended_models`.
+The default model suite includes eight model classes: Elastic Net, Partial Least Squares (PLS), a time-series Random Forest with block bootstrap, XGBoost, Bayesian Additive Regression Trees (BART), Cubist, Neural Network Autoregression (NNETAR), and a Dynamic Factor Model (DFM). An extended suite of 16 models is also available via `.extended_models`; it includes the ARIMAX (`AR`), a member of the default suite in 0.0.7.1.
 
 Key features:
 

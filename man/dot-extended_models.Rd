@@ -12,10 +12,13 @@ A named list of \code{parsnip} model specifications.
 }
 \description{
 A named list of sixteen \code{parsnip} model specifications: all models in
-\link{.default_models} plus three SVM variants (\code{SVM_lin}, \code{SVM_poly},
-\code{SVM_rbf}), k-nearest neighbors (\code{KNN}), a decision tree
-(\code{Decision_Tree}), bagged trees (\code{Bagged_Trees}), and a multilayer
-perceptron (\code{MLP}). Use via \code{macroNowcast(models_list = .extended_models)}.
+\link{.default_models} plus the ARIMAX (\code{AR}, an \code{auto_arima} on the target
+with every predictor as an external regressor; in the default suite of
+0.0.7.1), three SVM variants (\code{SVM_lin}, \code{SVM_poly}, \code{SVM_rbf}),
+k-nearest neighbors (\code{KNN}), a decision tree (\code{Decision_Tree}), bagged
+trees (\code{Bagged_Trees}), and a multilayer perceptron (\code{MLP}). Use via
+\code{macroNowcast(models_list = .extended_models)}, or pick members by name
+(\code{.extended_models["AR"]}).
 The list is built when the package is loaded.
 }
 \seealso{

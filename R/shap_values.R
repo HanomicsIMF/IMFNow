@@ -8,12 +8,18 @@
 #' Optionally, plots can be displayed and saved to disk.
 #'
 #' @param nowcast_fit A fitted nowcast model object containing `final_fit`, `formula_nowcast`, and `data_nowcast`.
-#' @param country_iso3 A character string specifying the ISO3 country code (e.g., `"USA"`).
+#' @param country_iso3 A character string: the ISO3 code of the country,
+#'   from which the display name is derived with \pkg{countrycode}; a code
+#'   it does not know (a region, a panel that is not a country) is used as
+#'   the label itself. Since 0.0.9.9, as in [outputNowcast()]; an unknown
+#'   code gave an `NA` title before.
 #' @param sel_date A scalar or vector of dates (as character or Date objects) for which to compute Shapley values.
 #' @param model_id ID of the model for which to obtain Shapley values (to be obtained from nowcast_fit$all_results$wflow_id). Default to NULL. In that case Shapley values are produced for the best model according to the selected metric.
 #' @param save_path A character string specifying the directory path to save plots. Defaults to the current working directory.
 #' @param save_plots Logical; if `TRUE`, saves the Shapley plots as PNG files in a subdirectory under `save_path`.
 #' @param display_plots Logical; if `TRUE`, displays each Shapley plot in the R graphics window.
+#' @param country_name An optional label for the panel, used in the titles
+#'   and the file names in place of the name derived from `country_iso3`.
 #' @param shap_B Integer. Number of Monte-Carlo permutations drawn by the
 #'   sampling Shapley estimator per date. Larger values stabilise the
 #'   per-predictor contributions at linear cost per explained date (the
@@ -45,7 +51,7 @@
 #'
 #' @export
 #'
-shap_values <- function(nowcast_fit, country_iso3, sel_date = NULL, model_id = NULL, save_path = getwd(), save_plots = FALSE, display_plots = FALSE, shap_B = 100L){
+shap_values <- function(nowcast_fit, country_iso3, sel_date = NULL, model_id = NULL, save_path = getwd(), save_plots = FALSE, display_plots = FALSE, shap_B = 100L, country_name = NULL){
 
   if(is.null(sel_date))
     stop("Specify a scalar or vector of dates for which to obtain the Shapley values.")
@@ -59,7 +65,10 @@ shap_values <- function(nowcast_fit, country_iso3, sel_date = NULL, model_id = N
   # Normalize dates to character for labels and Date for filtering
   sel_date_chr <- as.character(sel_date)
 
-  country_name <- countrycode::countrycode(country_iso3,origin="iso3c",destination="country.name")
+  # The label of the panel (see .panel_label() in outputNowcast.R): the
+  # given name, else the country name of the code, else the code itself.
+  country_name <- .panel_label(country_iso3, country_name)
+  file_label   <- gsub("[/\\\\:*?\"<>|]", "_", country_name)
   depvar  <- as.character(nowcast_fit$formula_nowcast)[[2]]
 
   # Create directories to export plots and database in excel format if they do not exist already
@@ -175,7 +184,7 @@ shap_values <- function(nowcast_fit, country_iso3, sel_date = NULL, model_id = N
 
     # Save the plot
     if(isTRUE(save_plots))
-      ggsave(paste0(fig_folder,"shapley_values_", country_name, "_", sel_date[j],".png"),
+      ggsave(paste0(fig_folder,"shapley_values_", file_label, "_", sel_date[j],".png"),
              plot = Shapleyplot,
              width = 8, height = 5,
              dpi = 600, units = "in", device = "png", bg = "white")
@@ -189,7 +198,7 @@ shap_values <- function(nowcast_fit, country_iso3, sel_date = NULL, model_id = N
   # ---- write single Excel file with all contributions + intercepts ----
   if (isTRUE(save_plots)) {
     combined <- dplyr::bind_rows(all_contrib)
-    safe_country <- gsub("\\s+", "_", country_name)
+    safe_country <- gsub("\\s+", "_", file_label)
     out_file <- file.path(out_folder, paste0("shapley_", safe_country, "_", format(Sys.Date(), "%Y%m%d"), ".csv"))
     write.csv(combined, out_file, row.names = FALSE)
     message("Saved: ", out_file)

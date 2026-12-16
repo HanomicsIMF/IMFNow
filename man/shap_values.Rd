@@ -12,13 +12,18 @@ shap_values(
   save_path = getwd(),
   save_plots = FALSE,
   display_plots = FALSE,
-  shap_B = 100L
+  shap_B = 100L,
+  country_name = NULL
 )
 }
 \arguments{
 \item{nowcast_fit}{A fitted nowcast model object containing \code{final_fit}, \code{formula_nowcast}, and \code{data_nowcast}.}
 
-\item{country_iso3}{A character string specifying the ISO3 country code (e.g., \code{"USA"}).}
+\item{country_iso3}{A character string: the ISO3 code of the country,
+from which the display name is derived with \pkg{countrycode}; a code
+it does not know (a region, a panel that is not a country) is used as
+the label itself. Since 0.0.9.9, as in \code{\link[=outputNowcast]{outputNowcast()}}; an unknown
+code gave an \code{NA} title before.}
 
 \item{sel_date}{A scalar or vector of dates (as character or Date objects) for which to compute Shapley values.}
 
@@ -36,6 +41,9 @@ per-predictor contributions at linear cost per explained date (the
 sampler is O(shap_B x J) model-prediction batches per date, with J the
 number of predictors); results are bit-reproducible for the run seed at
 any \code{shap_B}. Defaults to \code{100L}.}
+
+\item{country_name}{An optional label for the panel, used in the titles
+and the file names in place of the name derived from \code{country_iso3}.}
 }
 \value{
 A list of lists, each containing:

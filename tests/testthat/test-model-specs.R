@@ -157,11 +157,22 @@ test_that(".default_models is a non-empty named list", {
 
 test_that(".default_models contains expected model names", {
   expected_names <- c("Elast", "PLS", "RF", "XGboost",
-                      "BART", "Cubist", "NNETAR", "AR", "DFM")
+                      "BART", "Cubist", "NNETAR", "DFM")
   for (nm in expected_names) {
     expect_true(nm %in% names(.default_models),
                 info = paste("Missing model:", nm))
   }
+})
+
+test_that("the ARIMAX is in the extended suite, not the default one (0.0.9.7)", {
+  expect_false("AR" %in% names(.default_models))
+  expect_true("AR" %in% names(.extended_models))
+  expect_identical(names(.extended_models)[seq_along(.default_models)], names(.default_models))
+  expect_s3_class(.extended_models$AR, "model_spec")
+  expect_identical(.extended_models$AR$engine, "auto_arima")
+  # the suite of 0.0.9.6 is one expression away
+  nine <- c(.default_models, .extended_models["AR"])
+  expect_length(nine, 9L); expect_true("AR" %in% names(nine))
 })
 
 test_that("each default model is a parsnip model_spec", {
@@ -181,10 +192,12 @@ test_that("default models use expected engines", {
   engine_map <- c(
     Elast = "glmnet", PLS = "mixOmics", RF = "rangerts",
     XGboost = "xgboost", BART = "dbarts", Cubist = "Cubist",
-    NNETAR = "nnetar", AR = "auto_arima", DFM = "dfms"
+    NNETAR = "nnetar", DFM = "dfms"
   )
   for (nm in names(engine_map)) {
     expect_equal(.default_models[[nm]]$engine, engine_map[[nm]],
                  info = paste("Model:", nm))
   }
+  # the ARIMAX kept its engine in the extended suite (0.0.9.7)
+  expect_equal(.extended_models$AR$engine, "auto_arima")
 })

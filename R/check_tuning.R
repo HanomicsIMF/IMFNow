@@ -12,12 +12,17 @@
 #'
 #' Hard checks (`status = "fail"`): format version readable; target present
 #' in the data; predictor set identical (missing and extra names are
-#' listed); model list identical to `models_list` when one is given.
+#' listed); every model of `models_list`, when one is given, has a tuned
+#' configuration in the spec (a subset of the tuned models is fine: the
+#' refresh then uses the requested models only).
 #' Soft checks (`status = "warn"`): the data start at a different date than
 #' the tuning data or hold fewer observed-target rows; the last observed
 #' target is more than `max_age_quarters` quarters after the end of the
-#' tuning sample (the tuning is stale); the installed tidymodels packages
-#' differ from those that produced the spec; the predictor columns come in a
+#' tuning sample (the tuning is stale); the installed tidymodels or model
+#' engine packages differ from those that produced the spec (the engines are
+#' stamped since 0.0.9.9: a `dfms` 0.3.0 against 1.0.0 difference can move
+#' the DFM's record between two installations; a spec written by an earlier
+#' version carries the tidymodels packages only); the predictor columns come in a
 #' different order (harmless, reported for information). Checks whose
 #' reference the spec does not carry (a spec built from a bare workflow set
 #' has no sample window) are reported as `"skipped"`.
@@ -100,13 +105,14 @@ check_tuning <- function(spec, data, models_list = NULL, target = NULL,
     have_ids  <- names(spec$models)
     not_tuned <- setdiff(asked_ids, have_ids)
     not_asked <- setdiff(have_ids, asked_ids)
-    if (length(not_tuned) > 0 || length(not_asked) > 0) {
-      add("models", "fail",
-          paste0(if (length(not_tuned) > 0) paste0("requested but not in the tuning: ",
-                                                   paste(sub("^normalized_", "", not_tuned), collapse = ", ")),
-                 if (length(not_tuned) > 0 && length(not_asked) > 0) "; ",
-                 if (length(not_asked) > 0) paste0("tuned but not requested: ",
-                                                   paste(sub("^normalized_", "", not_asked), collapse = ", "))))
+    if (length(not_tuned) > 0) {
+      # a model without a tuned configuration cannot be refreshed
+      add("models", "fail", paste0("requested but not in the tuning: ",
+                                   paste(sub("^normalized_", "", not_tuned), collapse = ", ")))
+    } else if (length(not_asked) > 0) {
+      # a subset of the tuned models: the refresh uses the requested ones only
+      add("models", "ok", paste0(length(asked_ids), " of the ", length(have_ids), " tuned models requested; not used: ",
+                                 paste(sub("^normalized_", "", not_asked), collapse = ", ")))
     } else {
       add("models", "ok", paste0(length(have_ids), " models, same list"))
     }
@@ -159,7 +165,7 @@ check_tuning <- function(spec, data, models_list = NULL, target = NULL,
       add("package_versions", "warn",
           paste0(paste0(diff, " ", ref_v[diff], " -> ", now_v[diff]), collapse = ", "))
     } else {
-      add("package_versions", "ok", "same tidymodels package versions")
+      add("package_versions", "ok", "same tidymodels and engine package versions")
     }
   }
 

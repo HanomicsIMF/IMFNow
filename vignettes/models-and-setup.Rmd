@@ -17,7 +17,7 @@ knitr::opts_chunk$set(
 
 # Default Models
 
-`IMFNow` ships with nine default models stored in `.default_models`, loaded automatically when the package is attached. Each model offers a distinct inductive bias suited to short time-series regression.
+`IMFNow` ships with eight default models stored in `.default_models`, loaded automatically when the package is attached. Each model offers a distinct inductive bias suited to short time-series regression.
 
 | Model | Engine | Tuned Parameters | Fixed Parameters |
 |---|---|---|---|
@@ -25,15 +25,16 @@ knitr::opts_chunk$set(
 | Partial Least Squares (`PLS`) | mixOmics | `num_comp`, `predictor_prop` | — |
 | Random Forest (`RF`) | rangerts | `mtry`, `block_size` | `trees = 1000` |
 | XGBoost (`XGboost`) | xgboost | `tree_depth`, `mtry` | `trees = 1000`, `learn_rate = 0.05`, `sample_size = 0.5` |
-| BART (`BART`) | dbarts | `trees`, `prior_terminal_node_coef`, `prior_terminal_node_expo` | `sigest = 1`, `nskip = 1000` |
+| BART (`BART`) | dbarts | `trees`, `prior_terminal_node_coef` (searched over 0.5 to 0.95), `prior_terminal_node_expo` | `sigest = 1`, `nskip = 1000` |
 | Cubist (`Cubist`) | Cubist | `committees`, `neighbors`, `max_rules` | — |
 | NNETAR (`NNETAR`) | nnetar | `non_seasonal_ar`, `hidden_units` | `num_networks = 20`, `penalty = 0.1`, `epochs = 100` |
-| ARIMAX (`AR`) | auto_arima | (automatic via BIC) | `seasonal = FALSE`, `D = 0` |
 | Dynamic Factor Model (`DFM`) | dfms | `factors`, `lags` | `tol = 1e-5`, `max.iter = 2500` |
 
 **NNETAR note:** When lags of the dependent variable are already included as predictors (`lags_y > 0`), the internal autoregressive order is fixed at `p = 0` to avoid duplicating the lag structure.
 
-**ARIMAX note:** The AR model receives all exogenous predictors as external regressors (xreg), making it an ARIMAX specification. It uses a time-series recipe that retains the date column as required by the `modeltime` engine.
+**ARIMAX note:** the ARIMAX (`AR`: `auto_arima` on the target, every predictor as an external regressor, a time-series recipe that keeps the date column for the `modeltime` engine) was the ninth default model in 0.0.7.1 and is in `.extended_models` since 0.0.9.9. It was rarely competitive out of sample, and its refits on the pandemic windows could come out at hundreds to thousands of points, which the per-date guard catches only in part; as a guarded member of the Ensemble it changed the Ensemble's accuracy by little. The univariate reference stays: the AR(1) benchmark and the AR-anchored headline. `macroNowcast(models_list = c(.default_models, .extended_models["AR"]))` adds it back; the ARIMAX code paths (the rolling table of `extract_all_results()`, the calibration refits) are unchanged.
+
+**Elastic Net and PLS note (sparsity):** both can set predictors aside, and the cross-validation selects such a configuration when no predictor carries signal in the resamples; the fitted path is then flat and the Shapley table shows zeros. The ranges, set by `parsnip` and `dials`: the Elastic Net is tuned over `penalty` from 1e-10 to 1 on a log scale (glmnet's scale, predictors normalized, target as supplied) and `mixture` from 0.05 to 1; near 1 the lasso path keeps few predictors, one or none at the top of the penalty range on a target of ordinary scale. The PLS (sparse PLS through `plsmod`) is tuned over `num_comp` from 1 to 4 components, whatever the number of predictors, and `predictor_prop` in (0, 1], the share of predictors each component keeps, `ceiling(predictor_prop * p)` and never fewer than one. See the "Sparsity" section of `?macroNowcast`.
 
 # Extended Models
 
@@ -41,6 +42,7 @@ An extended suite of 16 models is available via `.extended_models`, which adds t
 
 | Model | Engine | Tuned Parameters |
 |---|---|---|
+| ARIMAX (`AR`) | auto_arima | (automatic via BIC; `seasonal = FALSE`, `D = 0`) |
 | SVM Linear (`SVM_lin`) | kernlab | `cost`, `margin` |
 | SVM Polynomial (`SVM_poly`) | kernlab | `cost`, `degree`, `scale_factor`, `margin` |
 | SVM RBF (`SVM_rbf`) | kernlab | `cost`, `rbf_sigma`, `margin` |
@@ -77,6 +79,10 @@ Or run with a subset:
 ```{r subset-models, eval = FALSE}
 small_list <- .default_models[c("Elast", "RF", "DFM")]
 ```
+
+# Sample Size
+
+The models are fitted on the complete rows after differencing and lags, so one predictor that starts late or stops early shortens the sample of every model (`macroNowcast()` names it in a message). The mechanics set a low floor (four held-out quarters per resample, an out-of-sample record from the eleventh fitted quarter with the eight default models, five calibration dates for an interval); the rule of thumb in practice is about forty complete quarters. Below that the cross-validation ranks the models on few, heavily overlapping blocks and the selection rests on differences within the standard errors. The paper's examples and the panel runs use forty to eighty quarters. See the "Sample size" section of `?macroNowcast`.
 
 # Cross-Validation Setup
 
@@ -131,6 +137,21 @@ nowcast_fit <- macroNowcast(
 )
 ```
 
+# The Ensemble
+
+Besides the selected model, every run forms an Ensemble of the suite: the weighted mean of the models' predictions, with the weight of a model the normalised inverse of its cross-validated loss (`metric_select`; for the concordance metrics `ccc` and `rsq` the metric itself). The weights are close to equal in practice, and that is the intended behaviour over near-tied models: the models are tuned on the same resamples and their losses are close, so in a suite of eight each weight is typically within a few hundredths of the equal weight of 0.125. Sharper schemes (inverse squared losses, weights from the out-of-sample record, a trimmed mean) change the accuracy of the Ensemble by amounts within the noise of a short evaluation, so the package keeps the inverse-loss weights (`weights = FALSE` gives equal weights). `ensemble = "median"` replaces the weighted mean by the median of the members, the robust alternative to any weighting.
+
+A model whose cross-validated loss is far above the suite's leaves the Ensemble for the run, and a model that predicts far from the others on a date leaves it for that date, under the two guards on by default (`cv_guard_k` and `guard_k`, both 3); the Ensemble of a date is formed from the members that predicted there (`ensemble_min_share`). The section "Combiner and plausibility guard" of `?extract_all_results` states the rules. Since 0.0.9.9 the headline of `outputNowcast()` is the AR-anchored Ensemble; `vignette("interpreting-results")` explains how to read it.
+
+```{r ensemble, eval = FALSE}
+# The median of the members instead of the weighted mean
+nowcast_fit <- macroNowcast(
+  formula  = gdp ~ .,
+  data     = uga_data,
+  ensemble = "median"
+)
+```
+
 # Stationarity and Differencing
 
 By default every series is tested with the KPSS test embedded in `forecast::auto.arima()` and first-differenced when a unit root is indicated; the target's nowcast is back-transformed to levels. The `difference` argument overrides this: `"none"` switches the test off, a vector of variable names differences exactly those series, and the `differencing` table of a previous fit replays its decisions (a `tuning = FALSE` refresh from a tuning spec replays them by default). The decisions applied are returned in `nowcast_fit$differencing`.
@@ -148,6 +169,18 @@ fit_levels <- macroNowcast(gdp ~ ., data = uga_data, difference = "none")
 fit_refresh <- macroNowcast(gdp ~ ., data = updated_data, tuning = FALSE,
                             grid_results = fit_auto$tuning_spec)
 ```
+
+# Parallel Tuning and Memory
+
+The package sets no parallel plan: the tuning runs sequentially unless a `future` plan is set before the call, and it then uses every worker of that plan. Each worker holds the data, the workflow set and the saved predictions and workflows of every resample and configuration it evaluates (`parallel_over = "everything"` with `save_pred = TRUE` and `save_workflow = TRUE`), which with the default `grid_levels = 100` and `cv_param = list(reps = 99)` is of the order of a gigabyte per worker on a panel of fifty quarters and more with many predictors. Size the number of workers to the machine's memory rather than to its cores, or reduce `grid_levels` and `reps` for a first run. `future` 1.40.0 or later is required: from that version a worker that dies (killed for memory, typically) is relaunched instead of ending the call. The tuning spec keeps a `tuning = FALSE` refresh light; the tuning run itself is the heavy step.
+
+```{r parallel, eval = FALSE}
+future::plan(future::multisession, workers = 4)
+fit <- macroNowcast(gdp ~ ., data = uga_data)
+future::plan(future::sequential)
+```
+
+The fitted sample is the complete rows after differencing and lags, so a predictor that starts later than the target shortens the history every model is fitted on; `macroNowcast()` says so in a message naming the first fitted date and the predictors missing before it. The random forest's block bootstrap is capped at the training rows of each refit, so its out-of-sample record starts with the other models' (a block of 30 against fewer training rows used to return `NaN`).
 
 # Prediction Intervals
 

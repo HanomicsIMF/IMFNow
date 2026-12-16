@@ -84,7 +84,7 @@ test_that("dfm_reg model is registered after package load", {
 test_that(".default_models is defined after package load", {
   expect_true(exists(".default_models"))
   expect_true(is.list(.default_models))
-  expect_true(length(.default_models) >= 9)
+  expect_true(length(.default_models) >= 8)
 })
 
 test_that(".default_models has no duplicate names", {
@@ -122,8 +122,9 @@ test_that("RF uses rangerts with block_size tunable", {
   expect_true(is.call(rlang::eval_tidy(spec$args$block_size)))
 })
 
-test_that("AR uses auto_arima engine", {
-  spec <- .default_models$AR
+test_that("AR uses auto_arima engine (in the extended suite since 0.0.9.7)", {
+  expect_null(.default_models$AR)
+  spec <- .extended_models$AR
   expect_equal(spec$engine, "auto_arima")
 })
 
@@ -140,4 +141,26 @@ test_that("BART has sigest=1 in engine args", {
   # Engine args should include sigest
   eng_args <- spec$eng_args
   expect_true("sigest" %in% names(eng_args))
+})
+
+# =============================================================================
+# 6. The BART search grid keeps the terminal-node prior coefficient in [0.5, 0.95]
+# =============================================================================
+
+test_that("BART is tuned over prior_terminal_node_coef in [0.5, 0.95]", {
+  skip_on_cran()
+  set.seed(7)
+  dates <- seq(as.Date("2012-01-01"), by = "quarter", length.out = 36)
+  d <- data.frame(date = dates, gdp = rnorm(36, 3, 1.5), x1 = rnorm(36), x2 = rnorm(36))
+  d$gdp[36] <- NA
+  old_plan <- future::plan(); on.exit(future::plan(old_plan), add = TRUE)
+  future::plan(future::sequential)
+  fit <- suppressWarnings(suppressMessages(
+    macroNowcast(gdp ~ ., data = d, models_list = .default_models["BART"],
+                 grid_levels = 6, cv_param = list(reps = 2), seed = 7,
+                 difference = "none", compute_intervals = FALSE, compute_shap = FALSE)
+  ))
+  m <- fit$all_results %>% workflowsets::extract_workflow_set_result("normalized_BART") %>% tune::collect_metrics()
+  expect_true(all(m$prior_terminal_node_coef >= 0.5 & m$prior_terminal_node_coef <= 0.95))
+  expect_gt(length(unique(m$prior_terminal_node_coef)), 1)
 })

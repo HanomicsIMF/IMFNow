@@ -273,7 +273,7 @@ test_that("macroNowcast works with AR-only model", {
       macroNowcast(
         formula     = gdp ~ .,
         data        = df,
-        models_list = .default_models["AR"],
+        models_list = .extended_models["AR"],
         grid_levels = 1,
         cv_param    = list(reps = 3, block_size = 4),
         seed        = 42

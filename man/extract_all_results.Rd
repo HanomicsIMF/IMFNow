@@ -12,7 +12,15 @@ extract_all_results(
   weights = TRUE,
   conf_method = c("jackknife", "split"),
   individual_multiplicative = FALSE,
-  top_k = 10L
+  top_k = 10L,
+  calib_exclude = NULL,
+  calib_start = NULL,
+  ensemble = c("inverse_loss", "median"),
+  guard_k = 3,
+  cv_guard_k = 3,
+  ensemble_min_share = 0.5,
+  refit_check_k = 3,
+  keep_fits = FALSE
 )
 }
 \arguments{
@@ -50,20 +58,91 @@ provides \code{.pred}. Models with no tunable configuration (e.g.
 the CV metric) used to form the within-model ensemble and the multiplicative
 pseudo-population. Larger values capture more hyperparameter uncertainty at
 linear cost in the jackknife loop. Defaults to \code{10}.}
+
+\item{calib_exclude, calib_start}{The calibration pool (see the section of
+that name): \code{calib_exclude}, a range \code{c(first, last)} of dates
+(class \code{Date}, or strings \code{as.Date()} reads) whose calibration
+errors are dropped from the pool, both ends included;
+\code{calib_start}, a date before which they are dropped. The two
+combine. \code{NULL} (the default for both) keeps every date.}
+
+\item{ensemble}{The combiner of the Ensemble (see the section "Combiner
+and plausibility guard"): \code{"inverse_loss"} (default), the mean of
+the models' predictions weighted by the inverse of their cross-validated
+loss (or \code{weights = FALSE} for equal weights), or \code{"median"},
+their median.}
+
+\item{guard_k}{The per-date plausibility guard: a positive number, the
+multiple of the target's range over the training window beyond which a
+model's prediction is set aside at a date (see the same section), or
+\code{NULL} for no guard. Default 3.}
+
+\item{cv_guard_k}{The cross-validation guard: a positive number, the
+multiple of the suite's median cross-validated loss beyond which a model
+leaves the Ensemble for the whole run (see the same section), or
+\code{NULL} for no guard. Default 3.}
+
+\item{ensemble_min_share}{The floor on the Ensemble's membership (see the
+same section): the Ensemble exists at a date when at least this share
+of the suite, and at least two models, produced a finite prediction
+there. Default 0.5; \code{NULL} requires every member, the rule before
+0.0.9.9.}
+
+\item{refit_check_k}{The multiple of the cross-validated error above which
+a model's in-sample error flags its fit (see the section "Refit
+consistency check"). Default 3; \code{NULL} or a non-finite value
+switches the flag off (the table is still returned).}
+
+\item{keep_fits}{Whether to attach the full-sample fit of every model to
+the returned table as the attribute \code{"model_fits"} (a named list
+of fitted workflows), which \code{\link[=macroNowcast]{macroNowcast()}} asks for to decompose the
+top-ranked models' nowcasts and strips before storing the table.
+Default \code{FALSE}: the fits carry their timings, so two otherwise
+identical tables would not compare equal with them attached.}
 }
 \value{
 A data frame containing the calibrated forecasts and their corresponding confidence
 intervals at each requested confidence level. The \code{conf_level} column identifies the level.
+The attribute \code{"cv_guard"} is the table of the cross-validation guard
+(\code{wflow_id}, \code{mean}, \code{ratio}, \code{dropped}) and the
+attribute \code{"ensemble_members"} the dates where the Ensemble lacked a
+member of the suite (\code{date}, \code{n_members}, \code{missing}; see
+the section "Combiner and plausibility guard").
 The attribute \code{"oos_predictions"} holds the out-of-sample predictions
 made for every model (and the Ensemble) at each conformal calibration point:
 a data frame with columns \code{date}, \code{.model_desc}, \code{.pred_oos},
-\code{actual} and \code{window_n} (training observations behind the
-prediction). Each prediction comes from a model refitted on data strictly
+\code{actual}, \code{window_n} (training observations behind the
+prediction) and \code{n_members} (the Ensemble's members at the date, on
+its rows). Each prediction comes from a model refitted on data strictly
 before its date (expanding windows with \code{conf_method = "jackknife"},
 the first temporal half with \code{"split"}). \code{\link{macroNowcast}}
 stores this table as \code{nowcast_oos}, and \code{\link{outputNowcast}}
 uses it as the loss input of the Model Confidence Set. When the target was
 differenced the values are in first differences.
+
+The table covers the fitted sample (\code{nowcast_fit$data_fit}) and the
+nowcast rows (target \code{NA}). A historical row with an observed target
+that is out of the fitted sample because a predictor is missing there is
+predicted by no model: it is no calibration date, and the recipe's
+imputation cannot fill a row whose other predictors are missing as well.
+
+The attribute \code{"failed_fits"} lists the refits that failed in the
+calibration windows (\code{date}, \code{.model_desc}, \code{stage},
+\code{message}; zero rows when none). A failed refit is \code{NA} in the
+record and contributes no conformity score; the other models' predictions
+and pools for that window are unaffected. A model whose prediction over
+the table itself fails is listed with stage \code{"table"}: its rows are
+\code{NA}, it has no nowcast, and the others are unaffected.
+\code{\link{macroNowcast}}
+returns the table in \code{$diagnostics$failed_fits} and warns once.
+
+The ARIMAX refits use the regressors that vary over the training rows and
+are not collinear (a pegged exchange rate, constant in the fitted units,
+is left out); when the ARIMAX search fails anyway, a univariate ARIMA of
+the selected order takes its place for that window. The rolling ARIMAX
+forecasts that fill the AR row of the table are labelled by the dates the
+windows predict, so rows dropped before or inside the fitted sample (a
+ragged start, a missing outturn) do not shift them.
 }
 \description{
 This function extracts the best model results from a given nowcasting fit, calibrates the
@@ -105,6 +184,156 @@ quantile index \code{ceiling(conf_level * (n + 1))} can exceed the number
 of scores \code{n}, in which case the interval bounds are infinite; a
 finite 99\\% interval requires at least 99 scores.
 }
+\section{Combiner and plausibility guard}{
+
+The Ensemble is the inverse-cross-validated-loss weighted mean of the
+models' predictions, at every date of the prediction table and at every
+calibration date of the out-of-sample record. The weights give every
+model some weight, so one wild prediction (the ARIMAX engine with a dozen
+regressors on a short early window, say, which can miss by hundreds of
+points) enters the Ensemble, its conformity scores and the record on
+which the AR-anchored weights are chosen.
+
+In practice the weights are close to equal, and that is the intended
+behaviour. The weight of a model is the inverse of its cross-validated
+loss (the mean of its selected configuration over the resamples; for the
+concordance metrics \code{ccc} and \code{rsq} the metric itself, floored
+at zero), normalised over the suite; a loss of zero or below receives no
+weight, and when no model has a positive one the weights are equal
+(\code{weights = FALSE} gives equal weights outright). The models of a
+suite are tuned on the same resamples and their losses are close, so the
+weights are too: in a suite of eight, each weight is typically within a
+few hundredths of the equal weight of 0.125. Sharper schemes (inverse
+squared losses, weights from the out-of-sample record, a trimmed mean,
+equal weights) change the out-of-sample accuracy of the Ensemble by
+amounts within the noise of a short evaluation, while weights from the
+record tend to concentrate on one model and equal weights give an
+exploding model a much larger share of the Ensemble.
+So the package keeps the inverse-loss weights. Where a model's loss is
+far from the others' the remedy is the cross-validation guard below, not a
+sharper weight, and \code{ensemble = "median"} is the robust alternative
+to any weighting.
+\code{ensemble = "median"} replaces the weighted mean by the median of the
+models' predictions, everywhere the Ensemble is formed; its bands are
+built as before (the studentised construction from the same
+pseudo-population, or the additive rule on its own errors). The
+plausibility guard, \code{guard_k}, sets aside, at each date, any model's
+prediction further than \code{guard_k} times the target's range (over the
+training window) from the median of that date's predictions: the
+prediction is \code{NA} in the out-of-sample record, the Ensemble is formed
+from the other models (weights renormalised), and no score pool, not even
+the model's own, receives the window; the attribute \code{"guarded"} lists
+every prediction the rule reached (\code{date}, \code{.model_desc},
+\code{.pred} and \code{center} in the units the models were fitted in,
+first differences for a differenced target; \code{threshold};
+\code{stage}, \code{"calibration"} for a calibration window or
+\code{"table"} for a row of the prediction table, the in-sample rows
+included; \code{set_aside}). In the prediction table a flagged model keeps
+its own row; it merely leaves the Ensemble. Two safeguards: a date with
+fewer than three finite predictions is never guarded, and a date where the
+rule would flag half or more of its finite predictions is left alone (its
+median is no centre to trust); such rows appear in \code{"guarded"} with
+\code{set_aside = FALSE}. The rule needs a sane majority: with two of
+three models exploding the same way, the third is the odd one out and is
+set aside. The guard is also off when
+the threshold is not finite or not positive.
+
+The Ensemble at a date is the combination of the members that predicted
+there: the models the cross-validation guard kept, whose
+prediction is finite and not set aside by the per-date guard. It exists
+when at least \code{ensemble_min_share} of the suite, and at least two
+models, are members (\code{max(2, ceiling(m * share))} of \code{m}, the
+default share 0.5: four of eight, two of three); otherwise the date has no
+Ensemble. The surviving weights are renormalised, so on a date where
+every member predicted the Ensemble is the one of every earlier version.
+The out-of-sample record carries the number of members on the Ensemble's
+rows (\code{n_members}), and the attribute \code{"ensemble_members"}
+lists the dates where a member was missing and which (\code{date},
+\code{n_members}, \code{missing}). Before 0.0.9.9 the Ensemble existed only
+where every model predicted, so one failed refit, or one model whose
+tuned block exceeded the training rows of the early windows, removed the
+date from the Ensemble's record, its score pool and the Model Confidence
+Set's loss matrix, at no gain in accuracy. \code{ensemble_min_share =
+NULL} restores that rule.
+
+The cross-validation guard, \code{cv_guard_k}, acts on a model rather than
+on a prediction: a model whose cross-validated loss (the mean of its
+selected configuration, the quantity the weights are built on) exceeds
+\code{cv_guard_k} times the median over the suite leaves the Ensemble for
+the whole run. It keeps its own rows in the prediction table, the
+out-of-sample record and the loss tables, with its own band; it is not a
+member of the Ensemble at any date (the surviving weights are
+renormalised; under \code{ensemble = "median"} the median is over the
+members), contributes nothing to the Ensemble's score pool or to the
+pseudo-population of its nested interval, and the Ensemble's record, on
+which the AR-anchored nowcast is built, is formed without it. The selected
+model is never dropped, nor is any model of a suite of fewer than three,
+and the guard does not apply to a concordance metric (\code{ccc},
+\code{rsq}). The attribute \code{"cv_guard"} lists every model with its
+cross-validated loss, its ratio to the median and whether it was dropped;
+a message names the dropped models at the call.
+
+Both guards are on by default, at 3. The per-date guard
+at 3 repairs the cases it is meant for (linear models whose predictions
+explode in the rebound after a crisis quarter, many target ranges from
+the date's median) while setting aside fewer honest extreme calls of a
+crisis quarter than 2, and far fewer than 1, which would also set aside
+many correct ones. The cross-validation guard at 3 is meant for a clearly
+broken model, one whose cross-validated loss is several times the median,
+and leaves sound models alone, which a threshold of 2 does not always do.
+\code{guard_k = NULL, cv_guard_k = NULL} turns both guards off.
+}
+
+\section{Refit consistency check}{
+
+Each model of the table is refitted once on the fitted sample with its
+selected configuration (the selected model's fit is reused). The
+attribute \code{"refit_check"} compares, model by model, the in-sample
+error of that fit over the fitted sample with the cross-validated error
+of the same configuration, both in the units the models were fitted in
+(first differences for a differenced target) and for the tuning metric
+when it is \code{"rmse"} or \code{"mae"} (the RMSE otherwise, with the
+ratio \code{NA}). A model is \code{flagged} when the ratio exceeds
+\code{refit_check_k} (default 3) or when its fitted values are constant
+(standard deviation below one percent of the target's): the fit is then
+not the model the tuning validated, whatever the cause (a sample the
+tuning did not see, a degenerate factor step, an engine that silently
+returned a constant). The check reports and does not act: the model
+keeps its rows and its Ensemble membership. \code{\link{macroNowcast}}
+carries the table in \code{$diagnostics$refit_check} and warns once on
+the flagged models. An in-sample error well below the cross-validated
+one is the normal case for a flexible learner and is not flagged.
+}
+
+\section{Calibration pool}{
+
+Every band is calibrated on the absolute out-of-sample errors of its
+predictor over the calibration dates (the expanding windows, or the split
+block). A period of exceptional errors in that record widens every band
+built afterwards for as long as its scores stay in the pool: with the
+pandemic quarters in it, the 90 and 95 percent bands can cover the
+outturn nearly every time, at about twice the width that nominal
+coverage needs.
+\code{calib_exclude} and \code{calib_start} restrict the pool to part of the
+record: the errors of the excluded dates enter no conformity score, for
+the per-model additive scores, the Ensemble's additive and studentised
+scores and the per-model studentised scores alike. Nothing else changes:
+the quantile rule keeps its finite-sample correction, so a smaller pool
+makes an infinite band more likely at the higher levels (a finite 95
+percent band needs 19 scores, a 99 percent band 99: for a record that
+starts in 2016 with the pandemic quarters excluded, a model's 95 percent
+band becomes finite around 2023, the Ensemble's later, as the evidence
+note reports); the out-of-sample record (\code{"oos_predictions"}) keeps
+every date; the point predictions are untouched. Both ends of
+\code{calib_exclude} are included, and quarterly dates are the first day
+of the quarter, so \code{c("2020-01-01", "2021-12-31")} drops 2020Q1 to
+2021Q4. The attribute \code{"calibration_pool"} of the result
+records, for every calibration date, whether it is in the pool. Which
+dates to keep is the user's choice; the evidence supports excluding
+2020Q1 to 2021Q4 for year-on-year growth, at the price of some
+under-coverage at 80 percent in a few countries.
+}
+
 \examples{
 \dontrun{
 # Assuming nowcast_fit is a previously fitted model

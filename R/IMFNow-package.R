@@ -27,7 +27,7 @@
 #' @import MCS
 #' @import countrycode
 #' @import DALEXtra
-#' @import xgboost
+#' @rawNamespace import(xgboost, except = slice)
 #' @import kknn
 #' @import probably
 #' @import glmnet
@@ -59,12 +59,16 @@ NULL
 ## "no visible binding for global variable" notes. These are column
 ## names referenced inside dplyr/tidyr/ggplot2 pipelines and tidymodels
 ## result objects; they are not actual global variables.
-utils::globalVariables(c(".pred_oos", 
+utils::globalVariables(c(".pred_oos",
+  # the aesthetics of the charts of 0.0.9.2 and 0.0.9.6 (headline, loss)
+  "label", "vjust", "x", "xmin", "xmax", "value_label", "hjust",
   ## tidymodels / tune / workflowsets result columns
   ".conf_hi", ".conf_lo", ".config", ".env", ".estimator", ".index",
   ".key", ".metric", ".model_desc", ".pred", ".pred_lower",
   ".pred_upper", ".value",
   "wflow_id", "std_err", "model",
+  ## outputNowcast() plot data (ggplot2 aesthetics)
+  "series", "best",
   ## Data columns used in NSE pipelines
   "Date", "actual", "code", "conf_level", "contribution", "descriptor",
   "flagged", "gdp", "intercept", "lower", "na_share", "nowcast",

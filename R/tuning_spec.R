@@ -44,7 +44,11 @@
 #'
 #' @return `extract_tuning()` returns an object of class `imfnow_tuning_spec`:
 #'   a list with `format_version`, `imfnow_version`, `r_version`,
-#'   `tidymodels_versions` (named character vector), `created`, `target`,
+#'   `tidymodels_versions` (named character vector of the installed
+#'   versions of the tidymodels packages and, since 0.0.9.9, of the model
+#'   engines, `dfms`, `forecast`, `glmnet`, `plsmod`, `mixOmics`, `rangerts`,
+#'   `xgboost`, `dbarts`, `Cubist`, `kernlab`, `kknn`, `rpart` and `nnet`;
+#'   `NA` for one not installed), `created`, `target`,
 #'   `predictors` (names before lagging, in the order they entered the
 #'   model), `formula`, `lags_y`, `lags_x`, `metric_select`, `cv_param`,
 #'   `seed`, `grid_levels`, `top_k`, `na_handling`, `differencing` (the
@@ -84,10 +88,17 @@ NULL
 .tuning_spec_format_version <- 2L
 
 # Packages whose versions are stamped on the spec (the ones whose objects or
-# behaviour the stored workflows and metrics depend on).
+# behaviour the stored workflows and metrics depend on): the tidymodels
+# packages and, since 0.0.9.5, the model engines. A refresh on another
+# machine then says which engine changed when a model's record moves (with
+# dfms 1.0.0 on one machine and 0.3.0 on another, IMFNow 0.0.7.2 gave the
+# Kalman nowcast on one and the factor forecast on the other).
 .tuning_spec_version_pkgs <- c("tune", "workflows", "workflowsets", "recipes",
                                "parsnip", "dials", "rsample", "hardhat",
-                               "yardstick", "modeltime")
+                               "yardstick", "modeltime",
+                               "dfms", "forecast", "glmnet", "plsmod", "mixOmics",
+                               "rangerts", "xgboost", "dbarts", "Cubist", "kernlab",
+                               "kknn", "rpart", "nnet")
 
 .is_tuning_spec <- function(x) inherits(x, "imfnow_tuning_spec")
 

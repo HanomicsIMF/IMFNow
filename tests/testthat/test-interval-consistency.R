@@ -33,18 +33,22 @@
 # is not a valid always-finite control. The per-model retention invariant is
 # general and is exercised here with the Ridge control instead.
 #
-# The failing model is an RF spec with a FIXED block_size, so the rangerts
-# moving-block bootstrap is deterministically infeasible whenever
-# n_train < block_size: this reproduces the production failure mode
-# (block.size > n_train) without randomness. All fixtures are fully seeded.
+# The failing model is a PLS spec with a FIXED number of components, which
+# mixOmics refuses whenever n_train <= num_comp ("'ncomp' should be smaller
+# than n", or a singular system at equality): a deterministic failure below
+# a known training size, without randomness. Until 0.0.8.0 the fixtures used
+# a random forest with a fixed block longer than the early windows; 0.0.8.1
+# caps the block at the training rows (fit_rangerts_ts()), so the forest no
+# longer fails, except in the <5-score test, which mocks the cap away (see
+# .pc_uncapped_forest()). All fixtures are fully seeded.
 
 .pc_cache <- new.env(parent = emptyenv())
 
-.pc_make_data <- function(n = 40, seed = 7, unit_root = FALSE) {
+.pc_make_data <- function(n = 40, seed = 7, unit_root = FALSE, n_noise = 15) {
   set.seed(seed)
   dates <- seq(as.Date("2010-01-01"), by = "quarter", length.out = n)
-  noise <- as.data.frame(matrix(rnorm(n * 15), nrow = n))
-  names(noise) <- sprintf("x%02d", seq_len(15))
+  noise <- as.data.frame(matrix(rnorm(n * n_noise), nrow = n))
+  names(noise) <- sprintf("x%02d", seq_len(n_noise))
   gdp <- if (unit_root) cumsum(rnorm(n, 0.5, 1)) else rnorm(n, 2, 1)
   df <- data.frame(
     date = dates,
@@ -58,9 +62,33 @@
 }
 
 .pc_rf_fixed_block <- function(block_size, trees = 200) {
+  # Only meaningful under .pc_uncapped_forest(): since 0.0.8.1 the engine
+  # caps the block at the training rows and the forest no longer fails.
   spec <- rand_forest_ts(mtry = tune::tune(), trees = trees,
                          block_size = block_size)
   parsnip::set_engine(parsnip::set_mode(spec, "regression"), "rangerts")
+}
+
+# The engine's fit function without the 0.0.8.1 block cap, for the <5-score
+# test below: rangerts returns NaN predictions when the block is longer than
+# the sample (the fit itself succeeds, so the tuning goes through with NA
+# metrics on the short resamples), which leaves a model with finite
+# predictions only on the last windows. Sequential plan only (the mock
+# does not reach parallel workers).
+.pc_uncapped_forest <- function(env = parent.frame()) {
+  testthat::local_mocked_bindings(
+    fit_rangerts_ts = function(x, y, block.size = 10L, ...) {
+      rangerts::rangerts(x = x, y = y, block.size = block.size, ...)
+    },
+    .package = "IMFNow", .env = env)
+}
+
+.pc_pls_fixed_comp <- function(num_comp) {
+  # fails in every configuration while n_train <= num_comp (needs at least
+  # num_comp + 1 predictors in the data for the failure rule to be the row
+  # count and not the column count)
+  spec <- parsnip::pls(num_comp = num_comp, predictor_prop = tune::tune())
+  parsnip::set_engine(parsnip::set_mode(spec, "regression"), "mixOmics")
 }
 
 .pc_ridge <- function() {
@@ -89,16 +117,17 @@
   ))
 }
 
-# Fixture 1: Elast + Ridge (stable glmnet controls) + RF whose fixed
-# block_size (15) makes every RF configuration infeasible on the first
-# jackknife windows (n_train < 15) while Elast and Ridge stay finite there.
+# Fixture 1: Elast + Ridge (stable glmnet controls) + PLS whose fixed
+# number of components (15) makes every PLS configuration infeasible on the
+# first jackknife windows (n_train <= 15) while Elast and Ridge stay finite
+# there.
 get_iso_fit <- function() {
   if (is.null(.pc_cache$iso_fit)) {
     .pc_cache$iso_df <- .pc_make_data(n = 40, seed = 7, unit_root = FALSE)
     models <- list(
       Elast = .default_models[["Elast"]],
       Ridge = .pc_ridge(),
-      RF    = .pc_rf_fixed_block(15)
+      PLS   = .pc_pls_fixed_comp(15)
     )
     .pc_cache$iso_fit <- .pc_run_nowcast(.pc_cache$iso_df, models)
   }
@@ -240,11 +269,11 @@ conf_levels_all <- c(0.80, 0.90, 0.95, 0.99)
 test_that("one model's best-config failure yields NA for that model only", {
   skip_on_cran()
   m <- get_iso_manual()
-  rf <- grep("_RF$", m$meta$model_names)
+  rf <- grep("_PLS$", m$meta$model_names)
   rg <- grep("_Ridge$", m$meta$model_names)
   el <- grep("_Elast$", m$meta$model_names)
 
-  # First window: n_train = 10 < block_size = 15, so every RF configuration
+  # First window: n_train = 10 <= num_comp = 15, so every PLS configuration
   # (and the best-config refit) fails; Elast and Ridge must survive.
   w1 <- m$wins[[1]]
   expect_true(is.na(w1$best[rf]))
@@ -252,7 +281,7 @@ test_that("one model's best-config failure yields NA for that model only", {
   expect_false(is.na(w1$best[rg]))
 
   # In that same window the stable controls' top-K (within) predictions are
-  # finite too: the shared pass is intact, only RF's columns are NA.
+  # finite too: the shared pass is intact, only PLS's columns are NA.
   expect_false(is.na(w1$within[el]))
   expect_false(is.na(w1$within[rg]))
   expect_true(is.na(w1$within[rf]))
@@ -269,22 +298,22 @@ test_that("one model's best-config failure yields NA for that model only", {
 test_that("score pools are model-specific; stable models retain failure-window scores", {
   skip_on_cran()
   m <- get_iso_manual()
-  rf <- grep("_RF$", m$meta$model_names)
+  rf <- grep("_PLS$", m$meta$model_names)
   rg <- grep("_Ridge$", m$meta$model_names)
   el <- grep("_Elast$", m$meta$model_names)
   n_win <- length(m$wins)
 
-  # RF is infeasible while n_train < block_size = 15: the earliest windows
-  # (n_train 10..14, plus possibly the n_train = 15 boundary depending on
-  # the rangerts feasibility rule). The failures must be exactly the first
-  # windows and nothing later.
+  # PLS is infeasible while n_train <= num_comp = 15: the earliest windows
+  # (n_train 10..15; mixOmics refuses ncomp >= n and the system is singular
+  # at n = ncomp). The failures must be exactly the first windows and
+  # nothing later.
   rf_failed <- vapply(m$wins, function(w) is.na(w$best[rf]), logical(1))
   n_fail <- sum(rf_failed)
   expect_gte(n_fail, 5)
   expect_lte(n_fail, 6)
   expect_equal(which(rf_failed), seq_len(n_fail))
 
-  # The glmnet controls are finite in every window, including the RF-failure
+  # The glmnet controls are finite in every window, including the PLS-failure
   # ones: under the per-model pools they retain those scores (the old
   # cross-model gate discarded the window for all models whenever any
   # model's prediction was NA).
@@ -354,18 +383,20 @@ test_that("Ensemble intervals reproduce from the all-finite-window pools", {
   alpha0 <- 1 - conf_level_primary
   floor_ <- sd(data_fit[[target]], na.rm = TRUE) * 0.01
 
-  # The ensemble multiplicative pool: only windows where EVERY model's
-  # best-config prediction is finite contribute. Under the old shared
-  # tryCatch a failure made the whole vector NA, excluding the window; the
-  # per-model isolation leaves partial NA vectors, and all(!is.na(...))
-  # excludes exactly the same windows -- which is what this reproduction
-  # asserts end-to-end against the package output.
+  # The ensemble multiplicative pool: a window contributes when the
+  # Ensemble exists there, that is when at least the membership floor of
+  # the suite predicted (0.0.9.1: `ensemble_min_share`,
+  # here two of three models), and the pseudo-population has three values.
+  # Until 0.0.9.0 every model had to be finite, so the PLS's failure windows
+  # were out of the pool; now they are in it with the two stable models.
+  min_members <- IMFNow:::.ensemble_min_members(length(m$meta$model_names), fit$ensemble_min_share)
+  expect_equal(min_members, 2L)
   mult_lo <- numeric(0); mult_up <- numeric(0)
   for (w in m$wins) {
     y <- data_fit[[target]][w$tt]
     cloud <- unlist(w$by_model)
     cloud <- cloud[!is.na(cloud)]
-    if (length(cloud) >= 3 && all(!is.na(w$best))) {
+    if (length(cloud) >= 3 && sum(!is.na(w$best)) >= min_members) {
       ctr  <- stats::median(cloud)
       h_lo <- max(ctr - stats::quantile(cloud, alpha0 / 2), floor_)
       h_up <- max(stats::quantile(cloud, 1 - alpha0 / 2) - ctr, floor_)
@@ -379,8 +410,11 @@ test_that("Ensemble intervals reproduce from the all-finite-window pools", {
   n_mult <- length(mult_lo)
   n_all_finite <- sum(vapply(m$wins, function(w) all(!is.na(w$best)),
                              logical(1)))
+  n_enough <- sum(vapply(m$wins, function(w) sum(!is.na(w$best)) >= min_members,
+                         logical(1)))
   expect_gte(n_mult, 5)                    # multiplicative path is active
-  expect_equal(n_mult, n_all_finite)       # exactly the failure windows drop
+  expect_equal(n_mult, n_enough)           # exactly the windows with an Ensemble
+  expect_gt(n_mult, n_all_finite)          # the PLS's failure windows are in the pool
 
   new_raw <- lapply(seq_along(m$meta$model_names), function(ll)
     IMFNow:::.topk_predictions_impl(ll, data_fit, fit$data_nowcast,
@@ -464,6 +498,11 @@ test_that("multisession equals sequential with per-model failure isolation", {
 
 test_that("a model with <5 best-config scores gets NA bounds and one warning", {
   skip_on_cran()
+  # A forest with a block of 35 under the uncapped engine: NaN predictions
+  # (no error) wherever n_train < 35, so finite only on the last few windows.
+  # A PLS cannot play this part: a component count high enough to fail on
+  # all but the last windows also fails on every cross-validation resample.
+  .pc_uncapped_forest()
   df <- .pc_make_data(n = 40, seed = 7, unit_root = FALSE)
   models <- list(
     Elast = .default_models[["Elast"]],

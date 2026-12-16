@@ -66,7 +66,8 @@ make_rand_forest_ts <- function(){
       interface = "data.frame",
       data = c(x = "x", y = "y", weights = "case.weights"),
       protect = c("x", "y", "weights"),
-      func = c(pkg = "rangerts", fun = "rangerts"),
+      # fit_rangerts_ts() caps the block at the training rows (see its help)
+      func = c(pkg = "IMFNow", fun = "fit_rangerts_ts"),
       defaults =
         list(
           num.threads = 1,

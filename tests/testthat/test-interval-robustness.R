@@ -146,12 +146,17 @@ test_that("the export to parallel jackknife workers excludes the workflows' capt
   expect_equal(par_heavy, ref, check.attributes = FALSE)
   expect_equal(attr(par_heavy, "oos_predictions"), attr(ref, "oos_predictions"))
 
-  # The limit itself is still enforced: a tiny budget fails with the future
-  # message that macroNowcast() turns into its warning
+  # The limit is still read: since 0.0.8.3 a budget the export exceeds does
+  # not fail at dispatch (future's "exceeds the maximum allowed size"
+  # error, which macroNowcast() turned into its warning) but runs the
+  # windows sequentially with a warning giving both sizes, same result.
   options(future.globals.maxSize = 1000)
-  expect_error(
-    suppressWarnings(extract_all_results(as_temp_fit(fit), conf_method = "jackknife")),
-    "maxSize|exceeds the maximum allowed size"
-  )
+  set.seed(42)
+  warns <- character(0)
+  par_small <- withCallingHandlers(
+    extract_all_results(as_temp_fit(fit), conf_method = "jackknife"),
+    warning = function(w) { warns <<- c(warns, conditionMessage(w)); invokeRestart("muffleWarning") })
+  expect_true(any(grepl("exceeds future.globals.maxSize", warns)))
+  expect_equal(par_small, ref, check.attributes = FALSE)
   future::plan(future::sequential)
 })

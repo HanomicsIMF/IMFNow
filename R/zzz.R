@@ -28,12 +28,18 @@ IMFNowStartupMessage <- function()
 
 #' Default Model Suite for macroNowcast
 #'
-#' A named list of nine `parsnip` model specifications used as the default
+#' A named list of eight `parsnip` model specifications used as the default
 #' `models_list` in [macroNowcast()]: Elastic Net (`Elast`), Partial Least
 #' Squares (`PLS`), a time-series random forest with block bootstrap (`RF`),
 #' XGBoost (`XGboost`), Bayesian Additive Regression Trees (`BART`), Cubist
 #' rule-based regression (`Cubist`), Neural Network Autoregression (`NNETAR`),
-#' an ARIMA/ARIMAX benchmark (`AR`), and a Dynamic Factor Model (`DFM`).
+#' and a Dynamic Factor Model (`DFM`). The ARIMAX (`AR`), a ninth member in
+#' 0.0.7.1, is in [.extended_models] since 0.0.9.9: it was rarely
+#' competitive out of sample, and its refits on the pandemic windows could
+#' produce predictions of hundreds to thousands of points; the univariate
+#' reference is the AR(1) benchmark and the
+#' AR-anchored nowcast, which stay. `macroNowcast(models_list =
+#' c(.default_models, .extended_models["AR"]))` adds it back.
 #' The list is built when the package is loaded. It is an ordinary R list:
 #' subset it (e.g. `.default_models[c("Elast", "RF")]`), extend it with your
 #' own `parsnip` specifications, or replace it entirely.
@@ -46,10 +52,13 @@ IMFNowStartupMessage <- function()
 #' Extended Model Suite for macroNowcast
 #'
 #' A named list of sixteen `parsnip` model specifications: all models in
-#' [.default_models] plus three SVM variants (`SVM_lin`, `SVM_poly`,
-#' `SVM_rbf`), k-nearest neighbors (`KNN`), a decision tree
-#' (`Decision_Tree`), bagged trees (`Bagged_Trees`), and a multilayer
-#' perceptron (`MLP`). Use via `macroNowcast(models_list = .extended_models)`.
+#' [.default_models] plus the ARIMAX (`AR`, an `auto_arima` on the target
+#' with every predictor as an external regressor; in the default suite of
+#' 0.0.7.1), three SVM variants (`SVM_lin`, `SVM_poly`, `SVM_rbf`),
+#' k-nearest neighbors (`KNN`), a decision tree (`Decision_Tree`), bagged
+#' trees (`Bagged_Trees`), and a multilayer perceptron (`MLP`). Use via
+#' `macroNowcast(models_list = .extended_models)`, or pick members by name
+#' (`.extended_models["AR"]`).
 #' The list is built when the package is loaded.
 #'
 #' @format A named list of `parsnip` model specifications.
@@ -140,15 +149,7 @@ IMFNowStartupMessage <- function()
       set_mode("regression") %>%
       set_engine("nnetar"),
 
-    # 7. Time‑series benchmarks ------------------------------------------------
-    AR = arima_reg() %>%
-      set_mode("regression") %>%
-      set_engine("auto_arima",
-                 seasonal = FALSE,
-                 D        = 0,
-                 ic       = "bic"
-                 ),
-
+    # 7. Dynamic factor model --------------------------------------------------
     DFM = dfm_reg(
                   factors = tune(),
                   lags = tune()
@@ -165,6 +166,20 @@ IMFNowStartupMessage <- function()
   # default suite. Available for users who wish to run the full battery,
   # e.g. macroNowcast(models_list = .extended_models).
   .extended_models <<- c(.default_models, list(
+
+    # The ARIMAX (auto_arima on the target, every predictor as an external
+    # regressor): in the default suite until 0.0.9.6, moved here in 0.0.9.7
+    # (rarely competitive out of sample, explosive refits on the pandemic
+    # windows).
+    # The ARIMAX code paths (the rolling table, the calibration refits) stay
+    # for the runs that name it.
+    AR = arima_reg() %>%
+      set_mode("regression") %>%
+      set_engine("auto_arima",
+                 seasonal = FALSE,
+                 D        = 0,
+                 ic       = "bic"
+                 ),
 
     SVM_lin = svm_linear(
       cost = tune(),

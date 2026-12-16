@@ -17,15 +17,20 @@ strictly before it).}
 \value{
 A data frame with one row per date in \code{at}: \code{date}, \code{Naive}, \code{MA4},
 \code{AR1} (the three forecasts, \code{NA} when the history is too short or the AR
-fit fails) and \code{window_n} (number of observed values before the date).
+fit fails), \code{window_n} (number of observed values before the date) and
+\code{horizon} (the number of steps from the last observed value).
 }
 \description{
-One-step forecasts of the target from its own observed history before each
-date, the yardsticks a nowcast should be compared with: the naive
-carry-forward (last observed value), the four-quarter moving average
-(mean of the last four observed values) and the AR(1) forecast
-(\code{stats::arima(order = c(1, 0, 0))} with intercept, one step ahead), each
-fitted on the observations strictly before the date in question.
+Forecasts of the target from its own observed history before each date,
+the yardsticks a nowcast should be compared with: the naive carry-forward
+(last observed value), the four-quarter moving average (mean of the last
+four observed values) and the AR(1) forecast (\code{stats::arima(order = c(1, 0, 0))} with intercept), each fitted on the observations strictly before
+the date in question. The horizon of a date is its distance from the last
+observed value in dates of the series: one step for the date after the
+last observation, two for the next, and so on; the AR(1) forecast is
+iterated over it (the naive and MA(4) forecasts do not depend on it).
+Before 0.0.9.9 every date was forecast one step ahead, so with two nowcast
+rows the second repeated the first row's AR(1) value.
 \code{macroNowcast()} computes them in levels of the target for every date of
 the out-of-sample record and for the nowcast dates, and returns them in
 \verb{$benchmarks}; \code{outputNowcast()} places them next to the models in the

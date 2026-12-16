@@ -2,7 +2,7 @@
 % Please edit documentation in R/recursive_nowcast.R
 \name{recursive_nowcast}
 \alias{recursive_nowcast}
-\title{Recursive Nowcasting with Modeltime}
+\title{Nowcast several quarters with a lagged target}
 \usage{
 recursive_nowcast(
   mdltime_table,
@@ -10,35 +10,51 @@ recursive_nowcast(
   data_test,
   depvar,
   model_names,
-  FORECAST_HORIZON,
+  FORECAST_HORIZON = nrow(data_test),
   conf_level = 0.9,
   seed = 1234
 )
 }
 \arguments{
-\item{mdltime_table}{A Modeltime table containing trained models.}
+\item{mdltime_table}{A Modeltime table of fitted workflows.}
 
-\item{data_train}{A data frame with the training data used for actual values in forecasting.}
+\item{data_train}{The fitted rows (complete cases), in date order.}
 
-\item{data_test}{A data frame with test data used for generating forecasts.}
+\item{data_test}{The nowcast rows (target \code{NA}), in date order, with the
+lag columns of the target as \code{\link[=macroNowcast]{macroNowcast()}} builds them.}
 
-\item{depvar}{A string specifying the dependent variable to forecast.}
+\item{depvar}{The name of the target.}
 
-\item{model_names}{A character vector of model names used to label forecasts.}
+\item{model_names}{Labels for the models, in the order of the table.}
 
-\item{FORECAST_HORIZON}{An integer specifying the number of periods to forecast recursively.}
+\item{FORECAST_HORIZON}{Ignored since 0.0.9.9 (the nowcast rows are the
+rows of \code{data_test}); kept for compatibility.}
 
-\item{conf_level}{A numeric value between 0 and 1 indicating the confidence level for prediction intervals. Default is 0.9.}
+\item{conf_level}{The level of the conformal interval. Default 0.9.}
 
-\item{seed}{An integer for setting the random seed before each model's conformal prediction to ensure reproducibility. Default is 1234.}
+\item{seed}{The seed set before each model's conformal forecast. Default 1234.}
 }
 \value{
-A tibble containing forecasted values for each model, including actual values and conformal prediction intervals.
+The forecast table of \code{\link[modeltime:modeltime_forecast]{modeltime::modeltime_forecast()}} for the
+rows of \code{data_test}: \code{.model_id}, \code{.model_desc} (the model label),
+\code{.key} (\code{"prediction"}), \code{.index}, \code{.value}, \code{.conf_lo}, \code{.conf_hi};
+one block per model.
 }
 \description{
-Performs recursive nowcasting using a set of models organized in a Modeltime table.
-The function calibrates each model on test data, recursively updates predictions,
-and generates forecasts with conformal confidence intervals.
+Forecasts the rows of \code{data_test} with every model of a Modeltime table
+when the lagged target is among the predictors (\code{lags_y > 0} in
+\code{\link[=macroNowcast]{macroNowcast()}}) and more than one quarter has no target value. On the
+second and later nowcast rows the lag columns \verb{l1<depvar>},
+\verb{l2<depvar>}, ... point to quarters that have no value yet; each model
+fills those cells with its own prediction of the earlier rows, one row at
+a time, and then forecasts all the rows together with a split-conformal
+interval, as \code{\link[=macroNowcast]{macroNowcast()}} does for a single nowcast row.
+}
+\details{
+\code{\link[=macroNowcast]{macroNowcast()}} and \code{\link[=extract_all_results]{extract_all_results()}} do this themselves since
+0.0.9.9; the function is kept for direct use on a Modeltime table. Before
+0.0.9.9 it assumed one lag column per forecast step and failed beyond two
+nowcast rows.
 }
 \examples{
 \dontrun{
@@ -46,9 +62,8 @@ recursive_nowcast(
   mdltime_table = my_modeltime_table,
   data_train = training_data,
   data_test = test_data,
-  depvar = "target_variable",
-  model_names = c("ARIMA", "XGBoost"),
-  FORECAST_HORIZON = 12,
+  depvar = "gdp",
+  model_names = c("Elast", "RF"),
   conf_level = 0.9
 )
 }
